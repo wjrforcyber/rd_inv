@@ -30,3 +30,21 @@ ABC=../../abc/abc BENCH=hyp.aig ./scripts/example_flow.sh   # env form
 -a, --abc <path>     ABC binary built from the fork branch rd_inv_qio
 -b, --bench <path>   input benchmark (.aig; latches are not supported)
 ```
+
+## Future work
+
+I have intentionally avoided some conditions that could easily lead to equivalence issues, so there is still room for improvement.
+
+## Cite
+
+If this work enlightens you or helps, please cite the following.
+
+```
+@inproceedings{wang2027inverter,
+  title     = {Inverter Redistribution through Self-Dual and Self-Anti-Dual Function Transformation},
+  author    = {Wang, Jingren and Hu, Guangyu and Chen, Chen and Riener, Heinz and Lin, Shiju and Zhang, Hongce},
+  booktitle = {Proceedings of the Asia and South Pacific Design Automation Conference (ASP-DAC)},
+  year      = {2027},
+  note      = {To appear}
+}
+```
