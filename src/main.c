@@ -13,10 +13,12 @@
 static void printUsage( const char * argv0 )
 {
     fprintf( stderr,
-        "usage: %s [-vh] [-i num] [--check] <in.aig> <out.aig>\n"
+        "usage: %s [-vhO] [-i num] [--check] <in.aig> <out.aig>\n"
         "       redistributes inverters on self-dual / self-anti-dual cuts\n"
-        "       (standalone port of ABC's rd_inv, legacy policy)\n"
+        "       (standalone port of ABC's rd_inv)\n"
         "  -v       : verbose output\n"
+        "  -O       : optimal local subset policy (the paper's Algorithm 1;\n"
+        "             default is the naive count-based policy)\n"
         "  -i num   : number of passes [default = 1]\n"
         "  --check  : simulate input vs output on corner + random patterns\n"
         "  -h       : print this help\n"
@@ -28,13 +30,14 @@ static void printUsage( const char * argv0 )
 int main( int argc, char ** argv )
 {
     const char * pIn = NULL, * pOut = NULL;
-    int i, iVerbose = 0, nIters = 1, fCheck = 0;
+    int i, iVerbose = 0, nIters = 1, fCheck = 0, fOptimalSubset = 0;
     Rdi_Ntk_t * p, * pB = NULL;
 
     for ( i = 1; i < argc; i++ )
     {
         if ( argv[i][0] != '-' || argv[i][1] == 0 ) { if (!pIn) pIn = argv[i]; else if (!pOut) pOut = argv[i]; else { printUsage( argv[0] ); return 1; } continue; }
         if ( !strcmp( argv[i], "-v" ) ) iVerbose ^= 1;
+        else if ( !strcmp( argv[i], "-O" ) ) fOptimalSubset ^= 1;
         else if ( !strcmp( argv[i], "-h" ) || !strcmp( argv[i], "--help" ) ) { printUsage( argv[0] ); return 0; }
         else if ( !strcmp( argv[i], "--check" ) ) fCheck ^= 1;
         else if ( !strcmp( argv[i], "-i" ) && i + 1 < argc ) nIters = atoi( argv[++i] );
@@ -55,7 +58,7 @@ int main( int argc, char ** argv )
         if ( pB == NULL ) { Rdi_NtkFree( p ); return 1; }
     }
 
-    Rdi_NtkRdInv( p, iVerbose, nIters );
+    Rdi_NtkRdInv( p, iVerbose, nIters, fOptimalSubset );
 
     if ( Rdi_WriteAiger( p, pOut ) )
     {

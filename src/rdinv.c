@@ -6,16 +6,22 @@
 
   PackageName [Inverter redistribution on self-dual / self-anti-dual cuts.]
 
-  Remark      [Direct port of the legacy path of ABC's Abc_NtkRmInverter
-                (src/base/abci/abcRmInverters.c, fork main line), i.e. what
-                the bare "rd_inv" command runs:
-                  Abc_NtkRmInverter( pNtk, v, 1, iters, -1e30, NULL, 0, 0 ).
-                Library-derived parameters, the -O/-b/-g oracle modes and
-                logging are ABC-side features and are not ported. The
-                even-SD flag is a dead parameter on this line and is
-                omitted. Choice chains are respected exactly as in ABC:
-                cones touching choice members are skipped, and choice
-                marks propagate from representatives to members.]
+  Remark      [Port of ABC's Abc_NtkRmInverter and its two policies
+                (src/base/abci/abcRmInverters.c, fork main line):
+                  - default: the legacy count-based policy, what the bare
+                    "rd_inv" command runs
+                    Abc_NtkRmInverter( pNtk, v, 1, iters, -1e30, NULL, 0, 0 );
+                  - fOptimalSubset: the optimal local subset policy of
+                    "rd_inv -O" (Algorithm 1 of the paper), with the
+                    larger-subset tie-break always enabled, i.e. ABC's
+                    behaviour when no library is loaded.
+                Library-derived parameters (including the library-aware
+                tie-break on the XOR/XNOR delay delta), the -b/-g oracle
+                modes and logging are ABC-side features and are not ported.
+                The even-SD flag is a dead parameter and is omitted.
+                Choice chains are respected exactly as in ABC: cones
+                touching choice members are skipped, and choice marks
+                propagate from representatives to members.]
 
 ***********************************************************************/
 
@@ -123,7 +129,7 @@ static unsigned Rdi_SimCut( Rdi_Ntk_t * p, int iNode, const Rdi_Cut_t * pCut,
         block[k][0] = 0;
         for ( in = 0; in < nBits; in++ )
             if ( fFlip ? !( in & (1 << k) ) : ( in & (1 << k) ) )
-                block[k][in >> 5] |= (unsigned)(1 << (in & 31));
+                block[k][in >> 5] |= (1u << (in & 31));   /* unsigned: may shift by 31 */
     }
 
     Rdi_SimulateCone( p, vCone, nCone, nVar, block, 5, nWords );
@@ -315,6 +321,233 @@ static void Rdi_ProcessCuts( Rdi_Ntk_t * p, int iNode, const int * vCone, int nC
 }
 
 ////////////////////////////////////////////////////////////////////////
+///               OPTIMAL LOCAL SUBSET POLICY (-O)                   ///
+////////////////////////////////////////////////////////////////////////
+
+static int Rdi_PopCount( unsigned x )
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_popcount( x );
+#else
+    x = x - ((x >> 1) & 0x55555555);
+    x = (x & 0x33333333) + ((x >> 2) & 0x33333333);
+    x = (x + (x >> 4)) & 0x0F0F0F0F;
+    return (int)((x * 0x01010101) >> 24);
+#endif
+}
+
+/* Port of Abc_RdInvCountWeightedInv: weighted complemented-edge count on
+   the cut boundary.  vCone is the combined cone (support first), and an
+   edge counts only when its fanin is in the cost-support set (union of
+   all cut leaf sets plus the MFFC support).  Critical destinations
+   (MarkC: slack <= 1) weigh double; the root's fanout edges are weighted
+   by the root's own criticality.  Returns cost x 1000. */
+static int Rdi_CountWeightedInv( Rdi_Ntk_t * p, int iNode,
+                                 const int * vCone, int nCone,
+                                 const int * vCostSupp, int nCostSupp )
+{
+    float cost = 0.0f;
+    int i, j, k, e;
+
+    for ( i = 0; i < nCone; i++ )
+    {
+        e = vCone[i];
+        for ( j = 0; j < 2; j++ )
+        {
+            int f = j ? p->Fan1[e] : p->Fan0[e];
+            int c = j ? p->C1[e]  : p->C0[e];
+            if ( Rdi_VecIntFind( vCostSupp, nCostSupp, f ) < 0 )
+                continue;
+            if ( c )
+                cost += p->MarkC[e] ? 2.0f : 1.0f;
+        }
+    }
+    /* root fanout edges (PO consumers included, as in ABC) */
+    for ( k = 0; k < p->FoNum[iNode]; k++ )
+    {
+        int consumer = p->FoNode[p->FoBeg[iNode] + k];
+        int c;
+        if ( Rdi_FanoutIsPo( p, consumer ) )
+            c = p->PoC[Rdi_FanoutPo( p, consumer )];
+        else
+            c = p->FoSide[p->FoBeg[iNode] + k] ? p->C1[consumer] : p->C0[consumer];
+        if ( c )
+            cost += p->MarkC[iNode] ? 2.0f : 1.0f;
+    }
+    return (int)(cost * 1000.0f);
+}
+
+/* undo helper for the subset search: cone complement bits + root fanout
+   edge complement bits (one saved bit per fanout edge, in edge order) */
+static void Rdi_OptRestore( Rdi_Ntk_t * p, int iNode,
+                            const int * vConeF, int nConeFull,
+                            const int * pSaveC0, const int * pSaveC1,
+                            const int * pSaveFoC )
+{
+    int i, k;
+    for ( i = 0; i < nConeFull; i++ )
+    {
+        int e = vConeF[i];
+        p->C0[e] = (uint8_t)pSaveC0[i];
+        p->C1[e] = (uint8_t)pSaveC1[i];
+    }
+    for ( k = 0; k < p->FoNum[iNode]; k++ )
+    {
+        int consumer = p->FoNode[p->FoBeg[iNode] + k];
+        if ( Rdi_FanoutIsPo( p, consumer ) )
+            p->PoC[Rdi_FanoutPo( p, consumer )] = (uint8_t)pSaveFoC[k];
+        else if ( p->FoSide[p->FoBeg[iNode] + k] == 0 )
+            p->C0[consumer] = (uint8_t)pSaveFoC[k];
+        else
+            p->C1[consumer] = (uint8_t)pSaveFoC[k];
+    }
+}
+
+/* Port of Abc_RdInvProcessNodeOptimal: enumerate all 2^nCuts subsets of
+   the node's {SAD, SD} cuts (nCuts <= 20, greedy fallback above that),
+   evaluate each on a saved copy of the complement bits, keep the subset
+   minimizing the weighted complemented-edge count; on equal cost prefer
+   the larger subset (the tie-break; always enabled here because no
+   library is loaded -- ABC's no-library default). */
+static void Rdi_ProcessNodeOptimal(
+    Rdi_Ntk_t * p, int iNode,
+    const int * vConeF, int nConeFull, const int * vSupp, int nSupp,
+    Rdi_Cut_t ** vASADCuts, int nSAD,
+    Rdi_Cut_t ** vASDCuts, int nSD,
+    int * pnCountCritical, int * pnCountNonCritical, int * pnCount,
+    int iVerbose, int * pnFallback )
+{
+    int j, i, k, e;
+    int nCuts = nSAD + nSD;
+    int nSubset, bestSubset, bestCost, cost, initCost;
+    int nTotalSubsets, nFlipsApplied = 0;
+    int * pSaveC0, * pSaveC1, * pSaveFoC;
+    int * vCostSupp;
+    int nCostSupp = 0;
+
+    if ( nCuts == 0 )
+        return;
+
+    /* too many cuts -- fall back to the greedy count-based policy, exactly
+       as ABC does: the SAD cuts with fIsSelfDual = 0, then the SD cuts with
+       fIsSelfDual = 1 */
+    if ( nCuts > 20 )
+    {
+        (*pnFallback)++;
+        Rdi_ProcessCuts( p, iNode, vConeF, nConeFull, vASADCuts, nSAD, 0,
+                         pnCountCritical, pnCountNonCritical, pnCount );
+        Rdi_ProcessCuts( p, iNode, vConeF, nConeFull, vASDCuts, nSD, 1,
+                         pnCountCritical, pnCountNonCritical, pnCount );
+        return;
+    }
+
+    /* save initial complement bits: every cone entry (support leaves
+       included, as in ABC) and every root fanout edge */
+    pSaveC0 = (int *)malloc( nConeFull * sizeof(int) );
+    pSaveC1 = (int *)malloc( nConeFull * sizeof(int) );
+    pSaveFoC = (int *)malloc( (p->FoNum[iNode] ? p->FoNum[iNode] : 1) * sizeof(int) );
+    for ( i = 0; i < nConeFull; i++ )
+    {
+        e = vConeF[i];
+        pSaveC0[i] = p->C0[e];
+        pSaveC1[i] = p->C1[e];
+    }
+    for ( k = 0; k < p->FoNum[iNode]; k++ )
+    {
+        int consumer = p->FoNode[p->FoBeg[iNode] + k];
+        pSaveFoC[k] = Rdi_FanoutIsPo( p, consumer )
+            ? p->PoC[Rdi_FanoutPo( p, consumer )]
+            : ( p->FoSide[p->FoBeg[iNode] + k] ? p->C1[consumer] : p->C0[consumer] );
+    }
+
+    /* cost support = union of all cut leaf sets, then the MFFC support;
+       these are all the nodes whose fanin edges any flip could toggle */
+    vCostSupp = (int *)malloc( p->nObjs * sizeof(int) );
+    for ( j = 0; j < nSAD; j++ )
+        for ( i = 0; i < (int)vASADCuts[j]->nLeaves; i++ )
+            if ( Rdi_VecIntFind( vCostSupp, nCostSupp, vASADCuts[j]->pLeaves[i] ) < 0 )
+                vCostSupp[nCostSupp++] = vASADCuts[j]->pLeaves[i];
+    for ( j = 0; j < nSD; j++ )
+        for ( i = 0; i < (int)vASDCuts[j]->nLeaves; i++ )
+            if ( Rdi_VecIntFind( vCostSupp, nCostSupp, vASDCuts[j]->pLeaves[i] ) < 0 )
+                vCostSupp[nCostSupp++] = vASDCuts[j]->pLeaves[i];
+    for ( i = 0; i < nSupp; i++ )
+        if ( Rdi_VecIntFind( vCostSupp, nCostSupp, vSupp[i] ) < 0 )
+            vCostSupp[nCostSupp++] = vSupp[i];
+
+    /* enumerate all subsets; pick lowest cost, larger subset on ties */
+    bestSubset = 0;
+    bestCost   = 0x7FFFFFFF;
+    nTotalSubsets = 1 << nCuts;
+    for ( nSubset = 0; nSubset < nTotalSubsets; nSubset++ )
+    {
+        Rdi_OptRestore( p, iNode, vConeF, nConeFull, pSaveC0, pSaveC1, pSaveFoC );
+        for ( j = 0; j < nCuts; j++ )
+        {
+            if ( !( nSubset & (1 << j) ) )
+                continue;
+            if ( j >= nSAD )
+                Rdi_FlipInvSD( p, iNode, vConeF, nConeFull,
+                               vASDCuts[j - nSAD]->pLeaves, (int)vASDCuts[j - nSAD]->nLeaves );
+            else
+                Rdi_FlipInvSAD( p, vConeF, nConeFull,
+                                vASADCuts[j]->pLeaves, (int)vASADCuts[j]->nLeaves );
+        }
+        cost = Rdi_CountWeightedInv( p, iNode, vConeF, nConeFull, vCostSupp, nCostSupp );
+        if ( cost < bestCost ||
+             ( cost == bestCost && Rdi_PopCount( (unsigned)nSubset ) > Rdi_PopCount( (unsigned)bestSubset ) ) )
+        {
+            bestCost   = cost;
+            bestSubset = nSubset;
+        }
+    }
+
+    /* restore and apply the best subset for real */
+    Rdi_OptRestore( p, iNode, vConeF, nConeFull, pSaveC0, pSaveC1, pSaveFoC );
+    for ( j = 0; j < nCuts; j++ )
+    {
+        if ( !( bestSubset & (1 << j) ) )
+            continue;
+        if ( j >= nSAD )
+        {
+            Rdi_FlipInvSD( p, iNode, vConeF, nConeFull,
+                           vASDCuts[j - nSAD]->pLeaves, (int)vASDCuts[j - nSAD]->nLeaves );
+            (*pnCountCritical)++;
+        }
+        else
+        {
+            Rdi_FlipInvSAD( p, vConeF, nConeFull,
+                            vASADCuts[j]->pLeaves, (int)vASADCuts[j]->nLeaves );
+            (*pnCountNonCritical)++;
+        }
+        nFlipsApplied++;
+        (*pnCount)++;
+    }
+
+    if ( iVerbose && nFlipsApplied > 0 )
+    {
+        Rdi_OptRestore( p, iNode, vConeF, nConeFull, pSaveC0, pSaveC1, pSaveFoC );
+        initCost = Rdi_CountWeightedInv( p, iNode, vConeF, nConeFull, vCostSupp, nCostSupp );
+        for ( j = 0; j < nCuts; j++ )
+        {
+            if ( !( bestSubset & (1 << j) ) )
+                continue;
+            if ( j >= nSAD )
+                Rdi_FlipInvSD( p, iNode, vConeF, nConeFull,
+                               vASDCuts[j - nSAD]->pLeaves, (int)vASDCuts[j - nSAD]->nLeaves );
+            else
+                Rdi_FlipInvSAD( p, vConeF, nConeFull,
+                                vASADCuts[j]->pLeaves, (int)vASADCuts[j]->nLeaves );
+        }
+        printf( "  [optimal] node %d: %d cuts, %d flips, cost %d -> %d\n",
+                iNode, nCuts, nFlipsApplied, initCost, bestCost );
+    }
+
+    free( vCostSupp );
+    free( pSaveC0 ); free( pSaveC1 ); free( pSaveFoC );
+}
+
+////////////////////////////////////////////////////////////////////////
 ///                    AVAILABLE CUTS (SD / SAD)                     ///
 ////////////////////////////////////////////////////////////////////////
 
@@ -425,13 +658,14 @@ static void Rdi_CollectInvRelatedSlack( Rdi_Ntk_t * p, int * invSlack )
 ///                    TOP LEVEL                                     ///
 ////////////////////////////////////////////////////////////////////////
 
-void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters )
+void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset )
 {
     int i, iIter;
     int nCountCriticalSAD = 0, nCountNonCriticalSAD = 0, nCountSAD = 0;
     int nCountCriticalSD = 0, nCountNonCriticalSD = 0, nCountSD = 0;
     int nTotalNodes = p->nAnds, nProcessed = 0;
     int nTotalFlips = 0;
+    int nFallback = 0;
     Rdi_CutMan_t * pCutMan;
     int * vCone, * vSupp, * vConeF, * vConeSim, * vPh;
     Rdi_Cut_t ** vASDCuts, ** vASADCuts;
@@ -529,10 +763,26 @@ void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters )
             nSADBefore = nCountSAD;
             nSDBefore  = nCountSD;
 
-            Rdi_ProcessCuts( p, iNode, vConeF, nConeFull, vASADCuts, nASAD, 0,
-                             &nCountCriticalSAD, &nCountNonCriticalSAD, &nCountSAD );
-            Rdi_ProcessCuts( p, iNode, vConeF, nConeFull, vASDCuts, nASD, 1,
-                             &nCountCriticalSD, &nCountNonCriticalSD, &nCountSD );
+            if ( fOptimalSubset )
+            {
+                /* Optimal local subset: pick the subset of all cuts that
+                   jointly minimizes weighted complemented edges (paper's
+                   Algorithm 1).  SD flips count as critical, SAD as
+                   non-critical, as in ABC. */
+                Rdi_ProcessNodeOptimal( p, iNode, vConeF, nConeFull, vSupp, nSupp,
+                    vASADCuts, nASAD, vASDCuts, nASD,
+                    &nCountCriticalSD, &nCountNonCriticalSAD, &nCountSAD,
+                    iVerbose, &nFallback );
+                nCountSAD = nCountNonCriticalSAD;  /* mirror for total line */
+                nCountSD  = nCountCriticalSD;
+            }
+            else
+            {
+                Rdi_ProcessCuts( p, iNode, vConeF, nConeFull, vASADCuts, nASAD, 0,
+                                 &nCountCriticalSAD, &nCountNonCriticalSAD, &nCountSAD );
+                Rdi_ProcessCuts( p, iNode, vConeF, nConeFull, vASDCuts, nASD, 1,
+                                 &nCountCriticalSD, &nCountNonCriticalSD, &nCountSD );
+            }
 
             if ( nCountSAD > nSADBefore || nCountSD > nSDBefore )
             {
@@ -580,6 +830,8 @@ void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters )
     if ( nCountSD > 0 )
         printf( ", Critical(%f), Non-critical(%f)", (float)nCountCriticalSD / nCountSD, (float)nCountNonCriticalSD / nCountSD );
     printf( ". Total process rate %f\n", nTotalNodes > 0 ? (float)nProcessed / nTotalNodes : 0.0f );
+    if ( fOptimalSubset && nFallback > 0 )
+        printf( "  [optimal] %d node(s) used the greedy fallback (>20 cuts)\n", nFallback );
 
     free( vCone ); free( vSupp ); free( vConeF ); free( vConeSim ); free( vPh );
     free( vASDCuts ); free( vASADCuts );

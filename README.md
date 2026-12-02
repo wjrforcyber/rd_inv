@@ -3,7 +3,7 @@
 A compact, dependency-free (libc only) port of the `rd_inv` command from [Berkeley ABC](https://github.com/berkeley-abc/abc). It reads a combinational AIGER circuit(with or without choices), redistributes inverters across self-dual (SD) and self-anti-dual (SAD) cut boundaries.
 
 ```
-./rd_inv [-vh] [-i num] [--check] <in.aig> <out.aig>
+./rd_inv [-vhO] [-i num] [--check] <in.aig> <out.aig>
 ```
 
 ## What it does

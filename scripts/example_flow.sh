@@ -13,6 +13,7 @@
 #
 #   -a, --abc <path>     ABC binary built from the fork branch rd_inv_qio
 #   -b, --bench <path>   input benchmark (.aig; latches are not supported)
+#   -O, --optimal        run the tool's optimal local subset policy (-O)
 #   -h, --help           print this help
 set -u
 
@@ -25,10 +26,12 @@ usage() {
     exit ${1:-0}
 }
 
+TOOL_FLAGS=""
 while [ $# -gt 0 ]; do
     case "$1" in
     -a|--abc)    [ $# -ge 2 ] || usage 1; ABC=$2;   shift 2 ;;
     -b|--bench)  [ $# -ge 2 ] || usage 1; BENCH=$2; shift 2 ;;
+    -O|--optimal) TOOL_FLAGS="$TOOL_FLAGS -O"; shift ;;
     -h|--help)   usage 0 ;;
     *)           printf 'unknown argument: %s\n' "$1" >&2; usage 1 ;;
     esac
@@ -50,8 +53,8 @@ say "benchmark: $BENCH"
 say "1. full ABC: normalize + create structural choices (&dch)"
 "$ABC" -c "read_aiger $BENCH; st; &get; &if -g; &dch; &put; write_aiger $TMP/with_choices.aig; ps" 2>/dev/null | tail -1
 
-say "2. standalone rd_inv: redistribute inverters (choices preserved)"
-"$ROOT/rd_inv" $TMP/with_choices.aig $TMP/redistributed.aig
+say "2. standalone rd_inv: redistribute inverters (choices preserved)$TOOL_FLAGS"
+"$ROOT/rd_inv" $TOOL_FLAGS $TMP/with_choices.aig $TMP/redistributed.aig
 
 say "3. full ABC: verify equivalence + choice soundness"
 "$ABC" -q "cec -n $TMP/with_choices.aig $TMP/redistributed.aig" 2>&1 | tail -1
