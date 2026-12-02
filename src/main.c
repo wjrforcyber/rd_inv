@@ -23,7 +23,9 @@ static void printUsage( const char * argv0 )
         "  --check  : simulate input vs output on corner + random patterns\n"
         "  -h       : print this help\n"
         "  in.aig   : combinational binary/ASCII AIGER, optionally with the\n"
-        "             'q' choices extension (preserved through the transform)\n",
+        "             'q' choices extension (preserved through the transform)\n"
+        "  out.aig  : output network, binary AIGER; the 'q' choices extension\n"
+        "             is re-emitted when present in the input\n",
         argv0 );
 }
 

@@ -3,7 +3,19 @@
 A compact, dependency-free (libc only) port of the `rd_inv` command from [Berkeley ABC](https://github.com/berkeley-abc/abc). It reads a combinational AIGER circuit(with or without choices), redistributes inverters across self-dual (SD) and self-anti-dual (SAD) cut boundaries.
 
 ```
-./rd_inv [-vhO] [-i num] [--check] <in.aig> <out.aig>
+usage: ./rd_inv [-vhO] [-i num] [--check] <in.aig> <out.aig>
+       redistributes inverters on self-dual / self-anti-dual cuts
+       (standalone port of ABC's rd_inv)
+  -v       : verbose output
+  -O       : optimal local subset policy (the paper's Algorithm 1;
+             default is the naive count-based policy)
+  -i num   : number of passes [default = 1]
+  --check  : simulate input vs output on corner + random patterns
+  -h       : print this help
+  in.aig   : combinational binary/ASCII AIGER, optionally with the
+             'q' choices extension (preserved through the transform)
+  out.aig  : output network, binary AIGER; the 'q' choices extension
+             is re-emitted when present in the input
 ```
 
 ## What it does
@@ -12,7 +24,7 @@ A compact, dependency-free (libc only) port of the `rd_inv` command from [Berkel
 
 ## The AIGER `q` extension (choices)
 
-ABC can read/dump AIGER file containing choices in ABC9, in ABC, the same mechanism is ported in commit 12b8adb on branch [abc_io_ch](https://github.com/wjrforcyber/abc/tree/abc_io_ch).
+ABC can read/dump AIGER file containing choices in ABC9 and ABC now.
 
 ## Build & run
 
