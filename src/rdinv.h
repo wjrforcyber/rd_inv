@@ -70,7 +70,13 @@ struct Rdi_Ntk_t
     /* scratch state used by rd_inv */
     uint8_t *   MarkA, * MarkC;     /* fMarkA, fMarkC */
     int *       MarkB;              /* fMarkB (slack levels) */
+    uint8_t *   Cand;               /* member of a choice chain (head OR end) */
     int *       Level;              /* forward level (Abc_Obj_t.Level) */
+    int *       GroupOf;            /* AND node -> structural-duplicate group */
+    int *       GroupStart;         /* per group: start in GroupList */
+    int *       GroupCnt;           /* per group: member count */
+    int *       GroupList;          /* group members (node ids) */
+    int         nGroups;
     int *       ReqLevel;           /* required level (active only during rd_inv) */
     int *       Phase;              /* fPhase scratch (simulation) */
     unsigned ** SimData;            /* pDataComp scratch (simulation) */
@@ -88,6 +94,8 @@ void         Rdi_NtkStartReverseLevels( Rdi_Ntk_t * p );  /* fills ReqLevel */
 int          Rdi_NtkChoiceNum( Rdi_Ntk_t * p );
 int          RdiNodeIsChoice( Rdi_Ntk_t * p, int i );     /* pData != NULL && nFan > 0 */
 int          RdiNodeIsMuxControlType( Rdi_Ntk_t * p, int i );
+void         Rdi_NtkBuildGroups( Rdi_Ntk_t * p );         /* group ANDs by fanin-var pair */
+int          Rdi_GroupHasTwin( Rdi_Ntk_t * p, int x );    /* flip created a duplicate of x? */
 /* fanout-edge iteration */
 static inline int Rdi_FanoutIsPo( Rdi_Ntk_t * p, int consumer ) { return consumer >= p->nObjs; }
 static inline int Rdi_FanoutPo( Rdi_Ntk_t * p, int consumer )   { return consumer - p->nObjs; }

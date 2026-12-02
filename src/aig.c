@@ -38,6 +38,8 @@ Rdi_Ntk_t * Rdi_NtkAlloc( int nPis, int nAnds, int nPos )
     { int i; for ( i = 0; i < nObjs; i++ ) p->Sibl[i] = -1; }
     p->MarkA = (uint8_t *)calloc( nObjs, 1 );
     p->MarkC = (uint8_t *)calloc( nObjs, 1 );
+    p->Cand  = (uint8_t *)calloc( nObjs, 1 );
+    p->GroupOf    = (int *)calloc( nObjs, sizeof(int) );
     p->MarkB = (int *)calloc( nObjs, sizeof(int) );
     p->Level = (int *)calloc( nObjs, sizeof(int) );
     p->ReqLevel = (int *)calloc( nObjs, sizeof(int) );
@@ -55,7 +57,8 @@ void Rdi_NtkFree( Rdi_Ntk_t * p )
     free( p->nFan ); free( p->FoBeg ); free( p->FoNum );
     free( p->FoNode ); free( p->FoSide );
     free( p->PoDrv ); free( p->PoC ); free( p->Sibl );
-    free( p->MarkA ); free( p->MarkC ); free( p->MarkB );
+    free( p->MarkA ); free( p->MarkC ); free( p->MarkB ); free( p->Cand );
+    free( p->GroupOf ); free( p->GroupStart ); free( p->GroupCnt ); free( p->GroupList );
     free( p->Level ); free( p->ReqLevel ); free( p->Phase );
     free( p->SimData ); free( p->Trav ); free( p->pName );
     free( p );
@@ -289,6 +292,78 @@ void Rdi_NtkDfsSup_rec( Rdi_Ntk_t * p, int i, int * vNodes, int * nNodes, const 
     Rdi_NtkDfsSup_rec( p, p->Fan0[i], vNodes, nNodes, vSupp, nSupp, fVerbose );
     Rdi_NtkDfsSup_rec( p, p->Fan1[i], vNodes, nNodes, vSupp, nSupp, fVerbose );
     vNodes[(*nNodes)++] = i;
+}
+
+/* Group AND nodes by their unordered fanin-VARIABLE pair.  A flip only
+   changes complement BITS, never fanin variables, so two nodes can become
+   structural duplicates of each other only while they share a group.
+   Used by the flip-time duplicate guard (O(group) instead of O(network)). */
+static int Rdi_GroupCmp( const void * a, const void * b )
+{
+    const int * x = (const int *)a;
+    const int * y = (const int *)b;
+    int lx0 = x[1] < x[2] ? x[1] : x[2];
+    int lx1 = x[1] < x[2] ? x[2] : x[1];
+    int ly0 = y[1] < y[2] ? y[1] : y[2];
+    int ly1 = y[1] < y[2] ? y[2] : y[1];
+    if ( lx0 != ly0 ) return lx0 - ly0;
+    if ( lx1 != ly1 ) return lx1 - ly1;
+    return x[0] - y[0];
+}
+
+void Rdi_NtkBuildGroups( Rdi_Ntk_t * p )
+{
+    int i, n = p->nAnds, g = -1, pf0 = -1, pf1 = -1;
+    int * ids = (int *)malloc( (n ? n : 1) * 3 * sizeof(int) );  /* id, f0, f1 */
+    for ( i = 0; i < n; i++ )
+    {
+        int v = p->nPis + 1 + i;
+        ids[3*i] = v; ids[3*i+1] = p->Fan0[v]; ids[3*i+2] = p->Fan1[v];
+    }
+    qsort( ids, n, 3 * sizeof(int), Rdi_GroupCmp );
+    p->GroupList  = (int *)malloc( (n ? n : 1) * sizeof(int) );
+    p->GroupStart = (int *)malloc( (n ? n : 1) * sizeof(int) );
+    p->GroupCnt   = (int *)calloc( (n ? n : 1), sizeof(int) );
+    for ( i = 0; i < n; i++ )
+    {
+        int v = ids[3*i];
+        int f0 = ids[3*i+1], f1 = ids[3*i+2];
+        if ( f0 > f1 ) { int t = f0; f0 = f1; f1 = t; }
+        if ( g == -1 || f0 != pf0 || f1 != pf1 )
+        {
+            g++;
+            pf0 = f0; pf1 = f1;
+            p->GroupStart[g] = i;
+        }
+        p->GroupOf[v] = g;
+        p->GroupList[i] = v;
+        p->GroupCnt[g]++;
+    }
+    p->nGroups = g + 1;
+    free( ids );
+}
+
+/* Returns 1 iff some OTHER member of x's group currently has the same
+   complement bits as x, i.e. a flip just made x a structural duplicate.
+   (ABC's reader merges duplicate ANDs, which would shift the node numbers
+   the choice extension refers to, so such flips are reverted.) */
+int Rdi_GroupHasTwin( Rdi_Ntk_t * p, int x )
+{
+    int g = p->GroupOf[x];
+    int s = p->GroupStart[g], e = s + p->GroupCnt[g], j;
+    int x0 = p->Fan0[x] < p->Fan1[x] ? p->C0[x] : p->C1[x];
+    int x1 = p->Fan0[x] < p->Fan1[x] ? p->C1[x] : p->C0[x];
+    for ( j = s; j < e; j++ )
+    {
+        int y = p->GroupList[j];
+        int y0, y1;
+        if ( y == x ) continue;
+        y0 = p->Fan0[y] < p->Fan1[y] ? p->C0[y] : p->C1[y];
+        y1 = p->Fan0[y] < p->Fan1[y] ? p->C1[y] : p->C0[y];
+        if ( y0 == x0 && y1 == x1 )
+            return 1;
+    }
+    return 0;
 }
 
 ////////////////////////////////////////////////////////////////////////

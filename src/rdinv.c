@@ -237,13 +237,21 @@ static void Rdi_CountInvRatioSD( Rdi_Ntk_t * p, int iNode, const int * vCone, in
 }
 
 /* Port of Abc_NtkRmInverterFlipInvSelfAntiDual. */
-static void Rdi_FlipInvSAD( Rdi_Ntk_t * p, const int * vCone, int nCone,
+/* Toggle the cut's boundary edges into nodes of the cut's INTERIOR (vInt,
+   the DFS cone from the root stopping at the cut's leaves) -- NOT into
+   nodes of the whole MFFC cone.  The SAD/SD certificate covers exactly
+   this scope, PROVIDED the interior is closed (Rdi_CutIsFlippable): every
+   interior node other than the root has all of its fanouts inside the
+   interior, so a flipped value can only travel up to the root, where the
+   SAD/SD property absorbs it (SD: the root complements and its fanout
+   edges are toggled in compensation). */
+static void Rdi_FlipInvSAD( Rdi_Ntk_t * p, const int * vInt, int nInt,
                             const int * vSup, int nSup )
 {
-    int i_cone, i_fanin, e;
-    for ( i_cone = 0; i_cone < nCone; i_cone++ )
+    int i_x, i_fanin, e;
+    for ( i_x = 0; i_x < nInt; i_x++ )
     {
-        e = vCone[i_cone];
+        e = vInt[i_x];
         for ( i_fanin = 0; i_fanin < 2; i_fanin++ )
         {
             int f = i_fanin ? p->Fan1[e] : p->Fan0[e];
@@ -258,11 +266,11 @@ static void Rdi_FlipInvSAD( Rdi_Ntk_t * p, const int * vCone, int nCone,
 }
 
 /* Port of Abc_NtkRmInverterFlipInvSelfDual (adds root fanouts). */
-static void Rdi_FlipInvSD( Rdi_Ntk_t * p, int iNode, const int * vCone, int nCone,
+static void Rdi_FlipInvSD( Rdi_Ntk_t * p, int iNode, const int * vInt, int nInt,
                            const int * vSup, int nSup )
 {
     int k, consumer;
-    Rdi_FlipInvSAD( p, vCone, nCone, vSup, nSup );
+    Rdi_FlipInvSAD( p, vInt, nInt, vSup, nSup );
     for ( k = 0; k < p->FoNum[iNode]; k++ )
     {
         consumer = p->FoNode[p->FoBeg[iNode] + k];
@@ -275,14 +283,94 @@ static void Rdi_FlipInvSD( Rdi_Ntk_t * p, int iNode, const int * vCone, int nCon
     }
 }
 
+/* Re-check the cut's SD/SAD property on the CURRENT complement bits.
+   Cuts are certified once at collection time, but earlier flips of the
+   same node may have changed the cone since; a flip whose certificate no
+   longer holds must be skipped (soundness). */
+static int Rdi_CutRecert( Rdi_Ntk_t * p, int iNode, const Rdi_Cut_t * pCut, int fSelfDual,
+                          int * vConeSim, int * vPh, unsigned ** block, int nBlocks )
+{
+    unsigned uT0, uT1;
+    Rdi_ComputeTruthPair( p, iNode, pCut, &uT0, &uT1, vConeSim, vPh, block, nBlocks );
+    return fSelfDual ? Rdi_HasSelfDual( uT0, Rdi_uMask[pCut->nLeaves] )
+                     : Rdi_HasSelfAntiDual( uT0, Rdi_uMask[pCut->nLeaves] );
+}
+
+/* A certified cut is FLIPPABLE only if its interior is closed: every
+   interior node other than the root has all of its fanouts inside the
+   interior.
+
+   ABC's cut engine lets cuts run through MUX/EXOR control nodes (a node
+   with two fanouts that reconverge at one node), so an interior node can
+   have a fanout OUTSIDE the interior -- a leaf of the same cut, or a node
+   of the sibling branch.  Flipping would then change a function that
+   nothing compensates for: either a leaf's value (voiding the SAD/SD
+   certificate, which treats leaves as fixed inputs) or a node the cut
+   does not even contain.
+
+   A closed interior is also contained in the root's MFFC cone, which
+   keeps the trial flips of the -O subset search inside the saved state
+   that is restored afterwards.
+
+   Returns 1 and leaves the interior in vInt when the cut is flippable. */
+static int Rdi_CutIsFlippable( Rdi_Ntk_t * p, int iNode, const Rdi_Cut_t * pCut, int * vInt )
+{
+    int nInt = 0, i, k, x;
+    p->TravId++;
+    Rdi_NtkDfsSup_rec( p, iNode, vInt, &nInt, pCut->pLeaves, (int)pCut->nLeaves, 0 );
+    p->TravId++;                              /* fresh stamp: interior only */
+    for ( i = 0; i < nInt; i++ )
+        p->Trav[vInt[i]] = p->TravId;
+    for ( i = 0; i < nInt; i++ )
+    {
+        x = vInt[i];
+        if ( x == iNode )                     /* the root's fanouts are compensated (SD) or untouched (SAD) */
+            continue;
+        for ( k = 0; k < p->FoNum[x]; k++ )
+        {
+            int fo = p->FoNode[p->FoBeg[x] + k];
+            if ( Rdi_FanoutIsPo( p, fo ) || p->Trav[fo] != p->TravId )
+                return 0;
+        }
+    }
+    return 1;
+}
+
+/* Returns 1 iff the flip just applied turned some node into a structural
+   duplicate: an interior node whose complement bits were toggled, or -- for
+   a self-dual flip, which also toggles the root's fanout edges -- a fanout
+   of the root (e.g. R*z became ~R*z, which may already exist elsewhere).
+   Such a flip is reverted, because ABC's reader merges duplicate ANDs and
+   that shifts the node numbers the choice extension refers to. */
+static int Rdi_FlipMakesDuplicate( Rdi_Ntk_t * p, int iNode, int fSelfDual,
+                                   const int * vInt, int nInt )
+{
+    int i;
+    for ( i = 0; i < nInt; i++ )
+        if ( Rdi_GroupHasTwin( p, vInt[i] ) )
+            return 1;
+    if ( fSelfDual )
+        for ( i = 0; i < p->FoNum[iNode]; i++ )
+        {
+            int consumer = p->FoNode[p->FoBeg[iNode] + i];
+            if ( !Rdi_FanoutIsPo( p, consumer ) && Rdi_GroupHasTwin( p, consumer ) )
+                return 1;
+        }
+    return 0;
+}
+
 ////////////////////////////////////////////////////////////////////////
 ///                    THE GREEDY POLICY (LEGACY)                    ///
 ////////////////////////////////////////////////////////////////////////
 
-/* Port of Abc_RdInvProcessCuts restricted to the legacy count policy. */
+/* Port of Abc_RdInvProcessCuts restricted to the legacy count policy.
+   vCone/nCone (the MFFC cone) drive the fire-decision counts, exactly as
+   in ABC.  The flip itself is applied only after RE-CERTIFYING the cut
+   on the current complement bits, and only to the cut's interior. */
 static void Rdi_ProcessCuts( Rdi_Ntk_t * p, int iNode, const int * vCone, int nCone,
                              Rdi_Cut_t ** vCuts, int nCuts, int fIsSelfDual,
-                             int * nCountCritical, int * nCountNonCritical, int * nCount )
+                             int * nCountCritical, int * nCountNonCritical, int * nCount,
+                             int * vInt, int * vConeSim, int * vPh, unsigned ** block, int nBlocks )
 {
     int i;
     for ( i = 0; i < nCuts; i++ )
@@ -307,14 +395,33 @@ static void Rdi_ProcessCuts( Rdi_Ntk_t * p, int iNode, const int * vCone, int nC
 
         if ( fDoFlip )
         {
+            /* re-certify on the CURRENT complement bits: earlier flips at
+               this node may have invalidated this cut's certificate */
+            if ( !Rdi_CutRecert( p, iNode, pCut, fIsSelfDual, vConeSim, vPh, block, nBlocks ) )
+                continue;
+            /* compute the cut's interior (DFS from the root, stopping at
+               the cut's leaves) and flip only its boundary edges */
+            int nInt = 0;
+            p->TravId++;
+            Rdi_NtkDfsSup_rec( p, iNode, vInt, &nInt, pCut->pLeaves, (int)pCut->nLeaves, 0 );
+            if ( fIsSelfDual )
+                Rdi_FlipInvSD( p, iNode, vInt, nInt, pCut->pLeaves, (int)pCut->nLeaves );
+            else
+                Rdi_FlipInvSAD( p, vInt, nInt, pCut->pLeaves, (int)pCut->nLeaves );
+            {   /* revert flips that created a structural duplicate */
+                if ( Rdi_FlipMakesDuplicate( p, iNode, fIsSelfDual, vInt, nInt ) )
+                {
+                    if ( fIsSelfDual )
+                        Rdi_FlipInvSD( p, iNode, vInt, nInt, pCut->pLeaves, (int)pCut->nLeaves );
+                    else
+                        Rdi_FlipInvSAD( p, vInt, nInt, pCut->pLeaves, (int)pCut->nLeaves );
+                    continue;
+                }
+            }
             if ( fTimingDriven )
                 (*nCountCritical)++;
             else
                 (*nCountNonCritical)++;
-            if ( fIsSelfDual )
-                Rdi_FlipInvSD( p, iNode, vCone, nCone, pCut->pLeaves, (int)pCut->nLeaves );
-            else
-                Rdi_FlipInvSAD( p, vCone, nCone, pCut->pLeaves, (int)pCut->nLeaves );
             (*nCount)++;
         }
     }
@@ -415,7 +522,8 @@ static void Rdi_ProcessNodeOptimal(
     Rdi_Cut_t ** vASADCuts, int nSAD,
     Rdi_Cut_t ** vASDCuts, int nSD,
     int * pnCountCritical, int * pnCountNonCritical, int * pnCount,
-    int iVerbose, int * pnFallback )
+    int iVerbose, int * pnFallback,
+    int * vInt, int * vConeSim, int * vPh, unsigned ** block, int nBlocks )
 {
     int j, i, k, e;
     int nCuts = nSAD + nSD;
@@ -423,7 +531,14 @@ static void Rdi_ProcessNodeOptimal(
     int nTotalSubsets, nFlipsApplied = 0;
     int * pSaveC0, * pSaveC1, * pSaveFoC;
     int * vCostSupp;
+    int * pUsable = NULL;           /* cut j may be flipped (inside the cone) */
     int nCostSupp = 0;
+    /* per-cut interior lists (DFS from the root stopping at the cut's
+       leaves), back to back in one arena; flips toggle ONLY these nodes */
+    int ** ppInt = NULL;            /* ppInt[j] = interior list of cut j */
+    int * pIntN = NULL;             /* pIntN[j] = its size */
+    int * pArena = NULL;            /* backs all the lists */
+    int nArena = 0, nArenaUsed = 0;
 
     if ( nCuts == 0 )
         return;
@@ -435,10 +550,57 @@ static void Rdi_ProcessNodeOptimal(
     {
         (*pnFallback)++;
         Rdi_ProcessCuts( p, iNode, vConeF, nConeFull, vASADCuts, nSAD, 0,
-                         pnCountCritical, pnCountNonCritical, pnCount );
+                         pnCountCritical, pnCountNonCritical, pnCount,
+                         vInt, vConeSim, vPh, block, nBlocks );
         Rdi_ProcessCuts( p, iNode, vConeF, nConeFull, vASDCuts, nSD, 1,
-                         pnCountCritical, pnCountNonCritical, pnCount );
+                         pnCountCritical, pnCountNonCritical, pnCount,
+                         vInt, vConeSim, vPh, block, nBlocks );
         return;
+    }
+
+    /* precompute each cut's interior: two passes (count, then fill) */
+    {
+        int * pTmpN = (int *)calloc( nCuts, sizeof(int) );
+        for ( j = 0; j < nCuts; j++ )
+        {
+            Rdi_Cut_t * pc = ( j < nSAD ) ? vASADCuts[j] : vASDCuts[j - nSAD];
+            int n = 0;
+            p->TravId++;
+            Rdi_NtkDfsSup_rec( p, iNode, vConeSim, &n, pc->pLeaves, (int)pc->nLeaves, 0 );
+            pTmpN[j] = n;
+            nArena += n;
+        }
+        pArena   = (int *)malloc( (nArena ? nArena : 1) * sizeof(int) );
+        pIntN    = (int *)malloc( nCuts * sizeof(int) );
+        ppInt    = (int **)malloc( nCuts * sizeof(int *) );
+        for ( j = 0; j < nCuts; j++ )
+        {
+            Rdi_Cut_t * pc = ( j < nSAD ) ? vASADCuts[j] : vASDCuts[j - nSAD];
+            int n = 0;
+            p->TravId++;
+            Rdi_NtkDfsSup_rec( p, iNode, pArena + nArenaUsed, &n, pc->pLeaves, (int)pc->nLeaves, 0 );
+            ppInt[j] = pArena + nArenaUsed;
+            pIntN[j] = n;
+            nArenaUsed += n;
+        }
+        assert( nArenaUsed == nArena );
+        free( pTmpN );
+    }
+
+    /* defensive: a cut's interior must lie inside the root's cone, otherwise
+       the subset search could not restore its trial flips.  A closed interior
+       always is (see Rdi_CutIsFlippable), so this never triggers; it merely
+       makes the restore airtight. */
+    pUsable = (int *)calloc( nCuts, sizeof(int) );
+    p->TravId++;
+    for ( i = 0; i < nConeFull; i++ )
+        p->Trav[vConeF[i]] = p->TravId;
+    for ( j = 0; j < nCuts; j++ )
+    {
+        int inside = 1;
+        for ( i = 0; i < pIntN[j]; i++ )
+            if ( p->Trav[ppInt[j][i]] != p->TravId ) { inside = 0; break; }
+        pUsable[j] = inside;
     }
 
     /* save initial complement bits: every cone entry (support leaves
@@ -484,13 +646,13 @@ static void Rdi_ProcessNodeOptimal(
         Rdi_OptRestore( p, iNode, vConeF, nConeFull, pSaveC0, pSaveC1, pSaveFoC );
         for ( j = 0; j < nCuts; j++ )
         {
-            if ( !( nSubset & (1 << j) ) )
+            if ( !( nSubset & (1 << j) ) || !pUsable[j] )
                 continue;
             if ( j >= nSAD )
-                Rdi_FlipInvSD( p, iNode, vConeF, nConeFull,
+                Rdi_FlipInvSD( p, iNode, ppInt[j], pIntN[j],
                                vASDCuts[j - nSAD]->pLeaves, (int)vASDCuts[j - nSAD]->nLeaves );
             else
-                Rdi_FlipInvSAD( p, vConeF, nConeFull,
+                Rdi_FlipInvSAD( p, ppInt[j], pIntN[j],
                                 vASADCuts[j]->pLeaves, (int)vASADCuts[j]->nLeaves );
         }
         cost = Rdi_CountWeightedInv( p, iNode, vConeF, nConeFull, vCostSupp, nCostSupp );
@@ -502,59 +664,91 @@ static void Rdi_ProcessNodeOptimal(
         }
     }
 
-    /* restore and apply the best subset for real */
+    /* restore and apply the best subset for real: each cut is re-certified
+       on the current complement bits (earlier flips of the subset may have
+       invalidated later certificates) and applied to its interior only */
     Rdi_OptRestore( p, iNode, vConeF, nConeFull, pSaveC0, pSaveC1, pSaveFoC );
     for ( j = 0; j < nCuts; j++ )
     {
-        if ( !( bestSubset & (1 << j) ) )
+        int fSD;
+        if ( !( bestSubset & (1 << j) ) || !pUsable[j] )
             continue;
-        if ( j >= nSAD )
-        {
-            Rdi_FlipInvSD( p, iNode, vConeF, nConeFull,
+        fSD = ( j >= nSAD );
+        if ( !Rdi_CutRecert( p, iNode, fSD ? vASDCuts[j - nSAD] : vASADCuts[j],
+                             fSD, vConeSim, vPh, block, nBlocks ) )
+            continue;   /* stale certificate -- skip (soundness) */
+        if ( fSD )
+            Rdi_FlipInvSD( p, iNode, ppInt[j], pIntN[j],
                            vASDCuts[j - nSAD]->pLeaves, (int)vASDCuts[j - nSAD]->nLeaves );
-            (*pnCountCritical)++;
-        }
         else
-        {
-            Rdi_FlipInvSAD( p, vConeF, nConeFull,
+            Rdi_FlipInvSAD( p, ppInt[j], pIntN[j],
                             vASADCuts[j]->pLeaves, (int)vASADCuts[j]->nLeaves );
-            (*pnCountNonCritical)++;
+        {   /* revert flips that created a structural duplicate */
+            if ( Rdi_FlipMakesDuplicate( p, iNode, fSD, ppInt[j], pIntN[j] ) )
+            {
+                if ( fSD )
+                    Rdi_FlipInvSD( p, iNode, ppInt[j], pIntN[j],
+                                   vASDCuts[j - nSAD]->pLeaves, (int)vASDCuts[j - nSAD]->nLeaves );
+                else
+                    Rdi_FlipInvSAD( p, ppInt[j], pIntN[j],
+                                    vASADCuts[j]->pLeaves, (int)vASADCuts[j]->nLeaves );
+                continue;
+            }
         }
+        if ( fSD )
+            (*pnCountCritical)++;
+        else
+            (*pnCountNonCritical)++;
         nFlipsApplied++;
         (*pnCount)++;
     }
 
     if ( iVerbose && nFlipsApplied > 0 )
     {
+        /* price the node's initial state WITHOUT disturbing the final,
+           guarded result: snapshot the result, restore the initial state,
+           compute its cost, then put the result back.  (The result may
+           differ from the enumerated best subset, because cuts rejected by
+           the re-certification or duplicate guard are not in it.) */
+        int * pFinC0  = (int *)malloc( nConeFull * sizeof(int) );
+        int * pFinC1  = (int *)malloc( nConeFull * sizeof(int) );
+        int * pFinFoC = (int *)malloc( (p->FoNum[iNode] ? p->FoNum[iNode] : 1) * sizeof(int) );
+        int finCost;
+        for ( i = 0; i < nConeFull; i++ )
+        {
+            e = vConeF[i];
+            pFinC0[i] = p->C0[e];
+            pFinC1[i] = p->C1[e];
+        }
+        for ( k = 0; k < p->FoNum[iNode]; k++ )
+        {
+            int consumer = p->FoNode[p->FoBeg[iNode] + k];
+            pFinFoC[k] = Rdi_FanoutIsPo( p, consumer )
+                ? p->PoC[Rdi_FanoutPo( p, consumer )]
+                : ( p->FoSide[p->FoBeg[iNode] + k] ? p->C1[consumer] : p->C0[consumer] );
+        }
+        finCost = Rdi_CountWeightedInv( p, iNode, vConeF, nConeFull, vCostSupp, nCostSupp );
         Rdi_OptRestore( p, iNode, vConeF, nConeFull, pSaveC0, pSaveC1, pSaveFoC );
         initCost = Rdi_CountWeightedInv( p, iNode, vConeF, nConeFull, vCostSupp, nCostSupp );
-        for ( j = 0; j < nCuts; j++ )
-        {
-            if ( !( bestSubset & (1 << j) ) )
-                continue;
-            if ( j >= nSAD )
-                Rdi_FlipInvSD( p, iNode, vConeF, nConeFull,
-                               vASDCuts[j - nSAD]->pLeaves, (int)vASDCuts[j - nSAD]->nLeaves );
-            else
-                Rdi_FlipInvSAD( p, vConeF, nConeFull,
-                                vASADCuts[j]->pLeaves, (int)vASADCuts[j]->nLeaves );
-        }
+        Rdi_OptRestore( p, iNode, vConeF, nConeFull, pFinC0, pFinC1, pFinFoC );
+        free( pFinC0 ); free( pFinC1 ); free( pFinFoC );
         printf( "  [optimal] node %d: %d cuts, %d flips, cost %d -> %d\n",
-                iNode, nCuts, nFlipsApplied, initCost, bestCost );
+                iNode, nCuts, nFlipsApplied, initCost, finCost );
     }
 
+    free( ppInt ); free( pIntN ); free( pArena );
     free( vCostSupp );
+    free( pUsable );
     free( pSaveC0 ); free( pSaveC1 ); free( pSaveFoC );
 }
 
-////////////////////////////////////////////////////////////////////////
 ///                    AVAILABLE CUTS (SD / SAD)                     ///
 ////////////////////////////////////////////////////////////////////////
 
 static void Rdi_AvaCuts( Rdi_Ntk_t * p, int iNode, Rdi_CutMan_t * pCutMan,
                          Rdi_Cut_t ** vASDCuts, int * nASD,
                          Rdi_Cut_t ** vASADCuts, int * nASAD,
-                         int * vCone, int * vPh, unsigned ** block, int nBlocks, int iVerbose )
+                         int * vInt, int * vCone, int * vPh, unsigned ** block, int nBlocks, int iVerbose )
 {
     Rdi_Cut_t * pCut;
     int nCuts = 0;
@@ -567,9 +761,16 @@ static void Rdi_AvaCuts( Rdi_Ntk_t * p, int iNode, Rdi_CutMan_t * pCutMan,
     }
     for ( pCut = pCut->pNext; pCut; pCut = pCut->pNext )
     {
-        if ( Rdi_CutIsSelfDual( p, iNode, pCut, vCone, vPh, block, nBlocks ) )
+        /* a cut is a candidate only if it is SD/SAD AND flippable (closed
+           interior); non-flippable cuts are never enumerated or applied */
+        int fSD, fSAD, fFlip = 0;
+        fSD  = Rdi_CutIsSelfDual( p, iNode, pCut, vCone, vPh, block, nBlocks );
+        fSAD = Rdi_CutIsSelfAntiDual( p, iNode, pCut, vCone, vPh, block, nBlocks );
+        if ( fSD || fSAD )
+            fFlip = Rdi_CutIsFlippable( p, iNode, pCut, vInt );
+        if ( fFlip && fSD )
             vASDCuts[(*nASD)++] = pCut;
-        if ( Rdi_CutIsSelfAntiDual( p, iNode, pCut, vCone, vPh, block, nBlocks ) )
+        if ( fFlip && fSAD )
             vASADCuts[(*nASAD)++] = pCut;
         nCuts++;
     }
@@ -667,7 +868,7 @@ void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset )
     int nTotalFlips = 0;
     int nFallback = 0;
     Rdi_CutMan_t * pCutMan;
-    int * vCone, * vSupp, * vConeF, * vConeSim, * vPh;
+    int * vCone, * vSupp, * vConeF, * vConeSim, * vPh, * vInt;
     Rdi_Cut_t ** vASDCuts, ** vASADCuts;
     unsigned ** block;
     int nBlocks, b;
@@ -699,6 +900,19 @@ void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset )
         }
     }
 
+    /* mark every member of every choice chain: the choice-skip must see
+       heads AND dangling end-members (whose Sibl is -1, pData-style tests
+       cannot see them) */
+    for ( i = p->nPis + 1; i < p->nObjs; i++ )
+        if ( p->Sibl[i] != -1 )
+        {
+            p->Cand[i] = 1;
+            p->Cand[p->Sibl[i]] = 1;
+        }
+
+    /* group ANDs by fanin-variable pair (for the flip-time duplicate guard) */
+    Rdi_NtkBuildGroups( p );
+
     pCutMan = Rdi_CutManStart( 5, 250, p->nObjs );
     for ( i = 1; i <= p->nPis; i++ )
         if ( p->nFan[i] > 0 )
@@ -712,6 +926,7 @@ void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset )
     vPh    = (int *)malloc( p->nObjs * sizeof(int) );
     vASDCuts  = (Rdi_Cut_t **)malloc( 300 * sizeof(Rdi_Cut_t *) );
     vASADCuts = (Rdi_Cut_t **)malloc( 300 * sizeof(Rdi_Cut_t *) );
+    vInt = (int *)malloc( p->nObjs * sizeof(int) );  /* cut-interior scratch */
     nBlocks = RDI_SIM_SIZE + p->nAnds; /* >= any cone's internal count + 5 */
     block = (unsigned **)malloc( nBlocks * sizeof(unsigned *) );
     {
@@ -731,7 +946,9 @@ void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset )
             int nSADBefore, nSDBefore;
             int fSkipNode = 0;
 
-            if ( p->nFan[iNode] == 1 && p->Sibl[iNode] != -1 )
+            /* skip every node that belongs to a choice chain (head or
+               dangling end): flipping any of them would break the class */
+            if ( p->Cand[iNode] )
                 continue;
 
             /* deref -> collect -> ref (Abc_NodeMffcConeSuppCollect) */
@@ -745,10 +962,11 @@ void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset )
             memcpy( vConeF + nSupp, vCone, nCone * sizeof(int) );
             nConeFull = nSupp + nCone;
 
-            /* skip if any cone-internal node (root included) is a choice member */
+            /* skip if any cone-internal node (root included) belongs to a
+               choice chain -- Cand covers heads AND dangling ends */
             for ( i_check = nSupp; i_check < nConeFull; i_check++ )
             {
-                if ( p->Sibl[vConeF[i_check]] != -1 )
+                if ( p->Cand[vConeF[i_check]] )
                 {
                     fSkipNode = 1;
                     break;
@@ -758,7 +976,7 @@ void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset )
                 continue;
 
             Rdi_AvaCuts( p, iNode, pCutMan, vASDCuts, &nASD, vASADCuts, &nASAD,
-                         vConeSim, vPh, block, nBlocks, iVerbose );
+                         vInt, vConeSim, vPh, block, nBlocks, iVerbose );
 
             nSADBefore = nCountSAD;
             nSDBefore  = nCountSD;
@@ -772,16 +990,18 @@ void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset )
                 Rdi_ProcessNodeOptimal( p, iNode, vConeF, nConeFull, vSupp, nSupp,
                     vASADCuts, nASAD, vASDCuts, nASD,
                     &nCountCriticalSD, &nCountNonCriticalSAD, &nCountSAD,
-                    iVerbose, &nFallback );
+                    iVerbose, &nFallback, vInt, vConeSim, vPh, block, nBlocks );
                 nCountSAD = nCountNonCriticalSAD;  /* mirror for total line */
                 nCountSD  = nCountCriticalSD;
             }
             else
             {
                 Rdi_ProcessCuts( p, iNode, vConeF, nConeFull, vASADCuts, nASAD, 0,
-                                 &nCountCriticalSAD, &nCountNonCriticalSAD, &nCountSAD );
+                                 &nCountCriticalSAD, &nCountNonCriticalSAD, &nCountSAD,
+                                 vInt, vConeSim, vPh, block, nBlocks );
                 Rdi_ProcessCuts( p, iNode, vConeF, nConeFull, vASDCuts, nASD, 1,
-                                 &nCountCriticalSD, &nCountNonCriticalSD, &nCountSD );
+                                 &nCountCriticalSD, &nCountNonCriticalSD, &nCountSD,
+                                 vInt, vConeSim, vPh, block, nBlocks );
             }
 
             if ( nCountSAD > nSADBefore || nCountSD > nSDBefore )
@@ -833,7 +1053,7 @@ void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset )
     if ( fOptimalSubset && nFallback > 0 )
         printf( "  [optimal] %d node(s) used the greedy fallback (>20 cuts)\n", nFallback );
 
-    free( vCone ); free( vSupp ); free( vConeF ); free( vConeSim ); free( vPh );
+    free( vCone ); free( vSupp ); free( vConeF ); free( vInt ); free( vConeSim ); free( vPh );
     free( vASDCuts ); free( vASADCuts );
     free( block[0] ); free( block );
 }
