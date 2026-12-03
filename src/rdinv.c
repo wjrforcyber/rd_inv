@@ -104,19 +104,19 @@ static void Rdi_SimulateCone( Rdi_Ntk_t * p, const int * vCone, int nCone, int n
 }
 
 /* Port of AbcRmInvSimCuts for one leaf polarity; returns the node word. */
-static unsigned Rdi_SimCut( Rdi_Ntk_t * p, int iNode, const Rdi_Cut_t * pCut,
+static unsigned Rdi_SimCut( Rdi_Ntk_t * p, int iNode, const int * pLeaves, int nLeaves,
                             int * vCone, int * nConeRet, int * vPh, int fFlip,
                             unsigned ** block, int nWords )
 {
-    int nVar = (int)pCut->nLeaves;
+    int nVar = nLeaves;
     int nBits  = (1 << nVar);
     int nCone = 0, i, in, k;
     unsigned uNode;
 
     for ( i = 0; i < nVar; i++ )
-        vCone[nCone++] = pCut->pLeaves[i];
+        vCone[nCone++] = pLeaves[i];
     p->TravId++;
-    Rdi_NtkDfsSup_rec( p, iNode, vCone, &nCone, pCut->pLeaves, nVar, 0 );
+    Rdi_NtkDfsSup_rec( p, iNode, vCone, &nCone, pLeaves, nVar, 0 );
     assert( nCone > nVar );
 
     /* save the phases of the cone nodes */
@@ -146,21 +146,20 @@ static unsigned Rdi_SimCut( Rdi_Ntk_t * p, int iNode, const Rdi_Cut_t * pCut,
 }
 
 /* Port of Abc_RdInvComputeTruthPair: original + input-flipped truth. */
-static void Rdi_ComputeTruthPair( Rdi_Ntk_t * p, int iNode, const Rdi_Cut_t * pCut,
+static void Rdi_ComputeTruthPair( Rdi_Ntk_t * p, int iNode, const int * pLeaves, int nLeaves,
                                   unsigned * uTruthOri, unsigned * uTruthFlipped,
                                   int * vCone, int * vPh, unsigned ** block, int nBlocks )
 {
-    int nVar = (int)pCut->nLeaves;
     int b;
-    *uTruthOri     = Rdi_SimCut( p, iNode, pCut, vCone, &b, vPh, 0, block, 1 ) & Rdi_uMask[nVar];
-    *uTruthFlipped = Rdi_SimCut( p, iNode, pCut, vCone, &b, vPh, 1, block, 1 ) & Rdi_uMask[nVar];
+    *uTruthOri     = Rdi_SimCut( p, iNode, pLeaves, nLeaves, vCone, &b, vPh, 0, block, 1 ) & Rdi_uMask[nLeaves];
+    *uTruthFlipped = Rdi_SimCut( p, iNode, pLeaves, nLeaves, vCone, &b, vPh, 1, block, 1 ) & Rdi_uMask[nLeaves];
 }
 
 static int Rdi_CutIsSelfDual( Rdi_Ntk_t * p, int iNode, const Rdi_Cut_t * pCut,
                               int * vCone, int * vPh, unsigned ** block, int nBlocks )
 {
     unsigned uT0, uT1;
-    Rdi_ComputeTruthPair( p, iNode, pCut, &uT0, &uT1, vCone, vPh, block, nBlocks );
+    Rdi_ComputeTruthPair( p, iNode, pCut->pLeaves, (int)pCut->nLeaves, &uT0, &uT1, vCone, vPh, block, nBlocks );
     return Rdi_HasSelfDual( uT0, Rdi_uMask[pCut->nLeaves] );
 }
 
@@ -168,7 +167,7 @@ static int Rdi_CutIsSelfAntiDual( Rdi_Ntk_t * p, int iNode, const Rdi_Cut_t * pC
                                   int * vCone, int * vPh, unsigned ** block, int nBlocks )
 {
     unsigned uT0, uT1;
-    Rdi_ComputeTruthPair( p, iNode, pCut, &uT0, &uT1, vCone, vPh, block, nBlocks );
+    Rdi_ComputeTruthPair( p, iNode, pCut->pLeaves, (int)pCut->nLeaves, &uT0, &uT1, vCone, vPh, block, nBlocks );
     return Rdi_HasSelfAntiDual( uT0, Rdi_uMask[pCut->nLeaves] );
 }
 
@@ -290,13 +289,13 @@ static void Rdi_FlipInvSD( Rdi_Ntk_t * p, int iNode, const int * vInt, int nInt,
    Cuts are certified once at collection time, but earlier flips of the
    same node may have changed the cone since; a flip whose certificate no
    longer holds must be skipped (soundness). */
-static int Rdi_CutRecert( Rdi_Ntk_t * p, int iNode, const Rdi_Cut_t * pCut, int fSelfDual,
+static int Rdi_CutRecert( Rdi_Ntk_t * p, int iNode, const int * pLeaves, int nLeaves, int fSelfDual,
                           int * vConeSim, int * vPh, unsigned ** block, int nBlocks )
 {
     unsigned uT0, uT1;
-    Rdi_ComputeTruthPair( p, iNode, pCut, &uT0, &uT1, vConeSim, vPh, block, nBlocks );
-    return fSelfDual ? Rdi_HasSelfDual( uT0, Rdi_uMask[pCut->nLeaves] )
-                     : Rdi_HasSelfAntiDual( uT0, Rdi_uMask[pCut->nLeaves] );
+    Rdi_ComputeTruthPair( p, iNode, pLeaves, nLeaves, &uT0, &uT1, vConeSim, vPh, block, nBlocks );
+    return fSelfDual ? Rdi_HasSelfDual( uT0, Rdi_uMask[nLeaves] )
+                     : Rdi_HasSelfAntiDual( uT0, Rdi_uMask[nLeaves] );
 }
 
 /* A certified cut is FLIPPABLE only if its interior is closed: every
@@ -403,7 +402,7 @@ static void Rdi_ProcessCuts( Rdi_Ntk_t * p, int iNode, const int * vCone, int nC
         {
             /* re-certify on the CURRENT complement bits: earlier flips at
                this node may have invalidated this cut's certificate */
-            if ( !Rdi_CutRecert( p, iNode, pCut, fIsSelfDual, vConeSim, vPh, block, nBlocks ) )
+            if ( !Rdi_CutRecert( p, iNode, pCut->pLeaves, (int)pCut->nLeaves, fIsSelfDual, vConeSim, vPh, block, nBlocks ) )
                 continue;
             /* compute the cut's interior (DFS from the root, stopping at
                the cut's leaves) and flip only its boundary edges */
@@ -680,7 +679,8 @@ static void Rdi_ProcessNodeOptimal(
         if ( !( bestSubset & (1 << j) ) || !pUsable[j] )
             continue;
         fSD = ( j >= nSAD );
-        if ( !Rdi_CutRecert( p, iNode, fSD ? vASDCuts[j - nSAD] : vASADCuts[j],
+        if ( !Rdi_CutRecert( p, iNode, fSD ? vASDCuts[j - nSAD]->pLeaves : vASADCuts[j]->pLeaves,
+                             fSD ? (int)vASDCuts[j - nSAD]->nLeaves : (int)vASADCuts[j]->nLeaves,
                              fSD, vConeSim, vPh, block, nBlocks ) )
             continue;   /* stale certificate -- skip (soundness) */
         if ( fSD )
@@ -746,6 +746,433 @@ static void Rdi_ProcessNodeOptimal(
     free( vCostSupp );
     free( pUsable );
     free( pSaveC0 ); free( pSaveC1 ); free( pSaveFoC );
+}
+
+////////////////////////////////////////////////////////////////////////
+///                    GLOBAL DEFERRAL POLICY (-G)                   ///
+////////////////////////////////////////////////////////////////////////
+
+/* One collected SD/SAD cut: recorded during the traversal, decided at the
+   end.  No flip is applied while collecting.  Under the strict tree rule
+   a flip is a pure GF(2) toggle set -- the leaf-fanin edges of the cut's
+   interior, plus the root's fanout edges for SD -- so the final network
+   bits depend only on the PARITY of the selected cuts covering each
+   edge, and the network-wide weighted cost decomposes over the connected
+   components of the cut-overlap graph (two cuts interact iff they toggle
+   a common edge).  One optimization over all collected cuts picks the
+   single network-wide subset with the smallest total cost; the final
+   apply pass runs only the safety guards (re-certification, duplicate
+   check), which may drop a flip but never add or choose one. */
+typedef struct Rdi_GCut_t
+{
+    int iNode;                      /* root */
+    int fSelfDual;
+    int nLeaves;
+    int pLeaves[RDI_CUT_SIZE_MAX];
+} Rdi_GCut_t;
+
+typedef struct Rdi_GVec_t
+{
+    Rdi_GCut_t * p;
+    int n, Cap;
+} Rdi_GVec_t;
+
+static void Rdi_GPush( Rdi_GVec_t * v, int iNode, int fSelfDual, const Rdi_Cut_t * pCut )
+{
+    Rdi_GCut_t * g;
+    if ( v->n == v->Cap )
+    {
+        v->Cap = v->Cap ? 2 * v->Cap : 256;
+        v->p = (Rdi_GCut_t *)realloc( v->p, v->Cap * sizeof(Rdi_GCut_t) );
+    }
+    g = &v->p[v->n++];
+    g->iNode = iNode;
+    g->fSelfDual = fSelfDual;
+    g->nLeaves = (int)pCut->nLeaves;
+    memcpy( g->pLeaves, pCut->pLeaves, (int)pCut->nLeaves * sizeof(int) );
+}
+
+/* Position of one togglable edge: AND fanin edges are (consumer, slot);
+   the PO complement bits sit after all AND edges. */
+static int Rdi_PosAnd( Rdi_Ntk_t * p, int v, int slot )
+{
+    return 2 * (v - p->nPis - 1) + slot;
+}
+
+/* The cut's toggle set, in position encoding.  Mirrors Rdi_FlipInvSAD /
+   Rdi_FlipInvSD exactly: the leaf-fanin edges of every interior node
+   (root included), plus ALL of the root's fanout edges for SD. */
+static int Rdi_GCutToggleList( Rdi_Ntk_t * p, const Rdi_GCut_t * g, int * vInt, int * pOut )
+{
+    int nInt = 0, n = 0, i, k;
+    p->TravId++;
+    Rdi_NtkDfsSup_rec( p, g->iNode, vInt, &nInt, g->pLeaves, g->nLeaves, 0 );
+    for ( i = 0; i < nInt; i++ )
+    {
+        int e = vInt[i];
+        if ( Rdi_VecIntFind( g->pLeaves, g->nLeaves, p->Fan0[e] ) >= 0 )
+            pOut[n++] = Rdi_PosAnd( p, e, 0 );
+        if ( Rdi_VecIntFind( g->pLeaves, g->nLeaves, p->Fan1[e] ) >= 0 )
+            pOut[n++] = Rdi_PosAnd( p, e, 1 );
+    }
+    if ( g->fSelfDual )
+        for ( k = 0; k < p->FoNum[g->iNode]; k++ )
+        {
+            int consumer = p->FoNode[ p->FoBeg[g->iNode] + k ];
+            pOut[n++] = Rdi_FanoutIsPo( p, consumer )
+                ? 2 * p->nAnds + Rdi_FanoutPo( p, consumer )
+                : Rdi_PosAnd( p, consumer, p->FoSide[ p->FoBeg[g->iNode] + k ] );
+        }
+    return n;
+}
+
+/* Network-wide weighted complemented-edge count: every AND fanin edge
+   weighs 2 when its consumer is critical (MarkC, slack <= 1), else 1;
+   a PO's complement bit weighs by its driver's criticality (ABC weights
+   a cone's outgoing fanout edges by the source node the same way). */
+static long long Rdi_NtkWeightedInv( Rdi_Ntk_t * p )
+{
+    long long cost = 0;
+    int i, k;
+    for ( i = p->nPis + 1; i < p->nObjs; i++ )
+        cost += (long long)( p->MarkC[i] ? 2 : 1 ) * ( p->C0[i] + p->C1[i] );
+    for ( k = 0; k < p->nPos; k++ )
+        if ( p->PoC[k] )
+            cost += p->MarkC[ p->PoDrv[k] ] ? 2 : 1;
+    return cost;
+}
+
+static int Rdi_UfFind( int * pUf, int x )
+{
+    while ( pUf[x] != x ) { pUf[x] = pUf[pUf[x]]; x = pUf[x]; }
+    return x;
+}
+
+/* Solve one component.  Cuts are locally indexed 0..nMem-1 with local
+   toggle lists (pOffL/pTogL, positions 0..nPosL-1, weights pWl[]).
+   pCur[] holds the current bits and *pSum the running local cost; both
+   are restored to the input state (exhaustive) or advanced to the chosen
+   state (greedy).  Returns the best local cost and writes the selection
+   into pSelL.  Exhaustive up to 20 cuts (as the per-node -O search),
+   greedy above that: repeatedly add the cut with the most negative cost
+   delta until no single addition improves. */
+static long long Rdi_CompSolve( int nMem, const int * pOffL, const int * pTogL,
+                                const int * pWl, unsigned char * pCur, long long sum,
+                                unsigned char * pSelL )
+{
+    long long best = sum;
+    if ( nMem <= 20 )
+    {
+        unsigned mask = 0, bestMask = 0;
+        int * pState = (int *)calloc( nMem + 1, sizeof(int) );
+        int i = 0;
+        pState[0] = 0;
+        while ( i >= 0 )
+        {
+            if ( i == nMem )
+            {
+                if ( sum < best || ( sum == best && Rdi_PopCount( mask ) > Rdi_PopCount( bestMask ) ) )
+                {
+                    best = sum;
+                    bestMask = mask;
+                }
+                i--;
+                continue;
+            }
+            if ( pState[i] == 0 )
+            {
+                int k;
+                pState[i] = 1;
+                for ( k = pOffL[i]; k < pOffL[i+1]; k++ )
+                {
+                    int q = pTogL[k];
+                    sum += pCur[q] ? -pWl[q] : pWl[q];
+                    pCur[q] ^= 1;
+                }
+                mask |= 1u << i;
+                pState[i+1] = 0;
+                i++;
+            }
+            else
+            {
+                int k;
+                for ( k = pOffL[i]; k < pOffL[i+1]; k++ )
+                {
+                    int q = pTogL[k];
+                    sum += pCur[q] ? -pWl[q] : pWl[q];
+                    pCur[q] ^= 1;
+                }
+                mask &= ~(1u << i);
+                pState[i] = 0;
+                i--;
+            }
+        }
+        for ( i = 0; i < nMem; i++ )
+            pSelL[i] = (char)(( bestMask >> i ) & 1);
+        free( pState );
+        return best;
+    }
+    else
+    {
+        unsigned char * pTaken = (unsigned char *)calloc( nMem, 1 );
+        int round, j, k;
+        for ( round = 0; round < nMem; round++ )
+        {
+            int bestJ = -1;
+            long long bestDelta = 0, base = sum;
+            for ( j = 0; j < nMem; j++ )
+            {
+                long long after;
+                if ( pTaken[j] ) continue;
+                for ( k = pOffL[j]; k < pOffL[j+1]; k++ )
+                {
+                    int q = pTogL[k];
+                    sum += pCur[q] ? -pWl[q] : pWl[q];
+                    pCur[q] ^= 1;
+                }
+                after = sum;
+                for ( k = pOffL[j]; k < pOffL[j+1]; k++ )
+                {
+                    int q = pTogL[k];
+                    sum += pCur[q] ? -pWl[q] : pWl[q];
+                    pCur[q] ^= 1;
+                }
+                sum = base;
+                if ( after < base && ( bestJ == -1 || after - base < bestDelta ) )
+                {
+                    bestDelta = after - base;
+                    bestJ = j;
+                }
+            }
+            if ( bestJ == -1 )
+                break;
+            pTaken[bestJ] = 1;
+            pSelL[bestJ] = 1;
+            for ( k = pOffL[bestJ]; k < pOffL[bestJ+1]; k++ )
+            {
+                int q = pTogL[k];
+                sum += pCur[q] ? -pWl[q] : pWl[q];
+                pCur[q] ^= 1;
+            }
+        }
+        free( pTaken );
+        return sum;
+    }
+}
+
+/* One global optimization: build every cut's toggle set, split the cuts
+   into independent components, solve each exactly (<= 20 cuts) or
+   greedily, and return the selected subset (pSel[j], caller frees). */
+static void Rdi_GlobalOptimize( Rdi_Ntk_t * p, Rdi_GCut_t * pCuts, int nCuts, int * vInt,
+                                unsigned char ** ppSel, long long * pCostBefore, long long * pCostPlanned,
+                                int * pnComp, int * pnMaxComp, int * pnGreedyComps, int * pnSelected )
+{
+    int P = 2 * p->nAnds + p->nPos;
+    int * pOff = (int *)malloc( (nCuts + 1) * sizeof(int) );
+    int * pTog = NULL;
+    int * pW   = (int *)malloc( P * sizeof(int) );
+    unsigned char * pInit = (unsigned char *)malloc( P );
+    int * pAdjBeg = (int *)calloc( P + 1, sizeof(int) );
+    int * pAdj = NULL;
+    int * pUf = (int *)malloc( nCuts * sizeof(int) );
+    int * pCompOf = (int *)malloc( nCuts * sizeof(int) );
+    int * pLocalOf = (int *)malloc( P * sizeof(int) );
+    int * pPosL = (int *)malloc( P * sizeof(int) );
+    int * pMembers = (int *)malloc( nCuts * sizeof(int) );
+    unsigned char * pSelOut = (unsigned char *)calloc( nCuts, 1 );
+    unsigned char * pCur = (unsigned char *)malloc( P );
+    int i, j, k, m, c, nComp = 0, nMaxComp = 0, nGreedy = 0, nSel = 0, nTogTot = 0;
+    long long cost = 0, gain = 0;
+
+    /* initial bits + weights + initial network cost */
+    for ( i = p->nPis + 1; i < p->nObjs; i++ )
+    {
+        int w = p->MarkC[i] ? 2 : 1;
+        pInit[ Rdi_PosAnd( p, i, 0 ) ] = p->C0[i];
+        pInit[ Rdi_PosAnd( p, i, 1 ) ] = p->C1[i];
+        pW[ Rdi_PosAnd( p, i, 0 ) ] = w;
+        pW[ Rdi_PosAnd( p, i, 1 ) ] = w;
+    }
+    for ( k = 0; k < p->nPos; k++ )
+    {
+        pInit[ 2 * p->nAnds + k ] = p->PoC[k];
+        pW[ 2 * p->nAnds + k ] = p->MarkC[ p->PoDrv[k] ] ? 2 : 1;
+    }
+    for ( i = 0; i < P; i++ )
+        cost += (long long)pInit[i] * pW[i];
+    *pCostBefore = cost;
+
+    /* every cut's toggle list, back to back in one arena (sizes known:
+       <= 2 positions per interior node + one per root fanout edge) */
+    {
+        int nTot = 0;
+        for ( j = 0; j < nCuts; j++ )
+        {
+            int nInt = 0;
+            p->TravId++;
+            Rdi_NtkDfsSup_rec( p, pCuts[j].iNode, vInt, &nInt, pCuts[j].pLeaves, pCuts[j].nLeaves, 0 );
+            nTot += 2 * nInt + p->FoNum[ pCuts[j].iNode ];
+        }
+        pTog = (int *)malloc( (nTot ? nTot : 1) * sizeof(int) );
+        for ( j = 0; j < nCuts; j++ )
+        {
+            pOff[j] = nTogTot;
+            nTogTot += Rdi_GCutToggleList( p, &pCuts[j], vInt, pTog + nTogTot );
+        }
+        pOff[nCuts] = nTogTot;
+    }
+
+    /* position -> covering cuts adjacency (counting sort) */
+    for ( j = 0; j < nTogTot; j++ )
+        pAdjBeg[ pTog[j] + 1 ]++;
+    for ( i = 0; i < P; i++ )
+        pAdjBeg[i + 1] += pAdjBeg[i];
+    pAdj = (int *)malloc( (nTogTot ? nTogTot : 1) * sizeof(int) );
+    {
+        int * pFill = (int *)malloc( P * sizeof(int) );
+        memcpy( pFill, pAdjBeg, P * sizeof(int) );
+        for ( j = 0; j < nCuts; j++ )
+            for ( k = pOff[j]; k < pOff[j+1]; k++ )
+                pAdj[ pFill[ pTog[k] ]++ ] = j;
+        free( pFill );
+    }
+
+    /* union-find: connect cuts sharing a position */
+    for ( j = 0; j < nCuts; j++ )
+        pUf[j] = j;
+    for ( i = 0; i < P; i++ )
+    {
+        int nHere = pAdjBeg[i+1] - pAdjBeg[i], m;
+        if ( nHere < 2 ) continue;
+        for ( m = 1; m < nHere; m++ )
+        {
+            int r1 = Rdi_UfFind( pUf, pAdj[ pAdjBeg[i] ] );
+            int r2 = Rdi_UfFind( pUf, pAdj[ pAdjBeg[i] + m ] );
+            if ( r1 != r2 ) pUf[r2] = r1;
+        }
+    }
+    for ( j = 0; j < nCuts; j++ )
+        pCompOf[j] = Rdi_UfFind( pUf, j );
+    /* normalize component ids to 0..nComp-1 (reusing pCompOf as id map) */
+    for ( j = 0; j < nCuts; j++ )
+        if ( pCompOf[j] == j )
+            pCompOf[j] = nComp++;
+    for ( j = 0; j < nCuts; j++ )
+        pCompOf[j] = pCompOf[ pCompOf[j] ];
+
+    /* solve each component independently */
+    for ( i = 0; i < P; i++ )
+        pLocalOf[i] = -1;
+    for ( c = 0; c < nComp; c++ )
+    {
+        int nMem = 0, nPosC = 0;
+        long long sumLocal = 0, best, initLocal;
+        unsigned char * pSelL;
+        int * pOffL, * pTogL, * pWl;
+        int nTogL = 0;
+        for ( j = 0; j < nCuts; j++ )
+            if ( pCompOf[j] == c )
+                pMembers[nMem++] = j;
+        for ( m = 0; m < nMem; m++ )
+            for ( k = pOff[pMembers[m]]; k < pOff[pMembers[m]+1]; k++ )
+            {
+                int pos = pTog[k];
+                if ( pLocalOf[pos] == -1 )
+                {
+                    pLocalOf[pos] = nPosC;
+                    pPosL[nPosC++] = pos;
+                }
+            }
+        pWl = (int *)malloc( nPosC * sizeof(int) );
+        for ( m = 0; m < nPosC; m++ )
+        {
+            int pos = pPosL[m];
+            pCur[m] = pInit[pos];
+            pWl[m] = pW[pos];
+            if ( pInit[pos] ) sumLocal += pWl[m];
+        }
+        for ( m = 0; m < nMem; m++ )
+            nTogL += pOff[pMembers[m]+1] - pOff[pMembers[m]];
+        pOffL = (int *)malloc( (nMem + 1) * sizeof(int) );
+        pTogL = (int *)malloc( (nTogL ? nTogL : 1) * sizeof(int) );
+        nTogL = 0;
+        for ( m = 0; m < nMem; m++ )
+        {
+            pOffL[m] = nTogL;
+            for ( k = pOff[pMembers[m]]; k < pOff[pMembers[m]+1]; k++ )
+                pTogL[nTogL++] = pLocalOf[ pTog[k] ];
+        }
+        pOffL[nMem] = nTogL;
+        pSelL = (unsigned char *)calloc( nMem, 1 );
+        initLocal = sumLocal;
+        best = Rdi_CompSolve( nMem, pOffL, pTogL, pWl, pCur, sumLocal, pSelL );
+        gain += initLocal - best;
+        for ( m = 0; m < nMem; m++ )
+            if ( pSelL[m] )
+            {
+                pSelOut[ pMembers[m] ] = 1;
+                nSel++;
+            }
+        if ( nMem > nMaxComp ) nMaxComp = nMem;
+        if ( nMem > 20 ) nGreedy++;
+        free( pOffL ); free( pTogL ); free( pWl ); free( pSelL );
+        for ( m = 0; m < nPosC; m++ )
+            pLocalOf[ pPosL[m] ] = -1;
+    }
+
+    *ppSel = pSelOut;
+    *pCostPlanned = cost - gain;   /* network total if every selection is applied */
+    *pnComp = nComp;
+    *pnMaxComp = nMaxComp;
+    *pnGreedyComps = nGreedy;
+    *pnSelected = nSel;
+    free( pOff ); free( pTog ); free( pW ); free( pInit );
+    free( pAdjBeg ); free( pAdj ); free( pUf ); free( pCompOf );
+    free( pLocalOf ); free( pPosL ); free( pMembers ); free( pCur );
+}
+
+/* The final pass: apply the selected cuts in collection order.  Only the
+   safety guards run here -- re-certification on the current bits and the
+   duplicate check -- and they may drop a flip but never add or choose
+   one.  Returns the number of applied flips; pRootMark[iNode] is set for
+   every root with at least one applied flip. */
+static int Rdi_GlobalApply( Rdi_Ntk_t * p, Rdi_GCut_t * pCuts, int nCuts, const unsigned char * pSel,
+                            int * vInt, int * vConeSim, int * vPh, unsigned ** block, int nBlocks,
+                            unsigned char * pRootMark,
+                            int * pnDropRecert, int * pnDropDup, int * pnAppliedSD, int * pnAppliedSAD )
+{
+    int j, nApplied = 0;
+    for ( j = 0; j < nCuts; j++ )
+    {
+        Rdi_GCut_t * g = &pCuts[j];
+        int nInt = 0;
+        if ( !pSel[j] ) continue;
+        if ( !Rdi_CutRecert( p, g->iNode, g->pLeaves, g->nLeaves, g->fSelfDual,
+                             vConeSim, vPh, block, nBlocks ) )
+        {
+            (*pnDropRecert)++;
+            continue;
+        }
+        p->TravId++;
+        Rdi_NtkDfsSup_rec( p, g->iNode, vInt, &nInt, g->pLeaves, g->nLeaves, 0 );
+        if ( g->fSelfDual )
+            Rdi_FlipInvSD( p, g->iNode, vInt, nInt, g->pLeaves, g->nLeaves );
+        else
+            Rdi_FlipInvSAD( p, vInt, nInt, g->pLeaves, g->nLeaves );
+        if ( Rdi_FlipMakesDuplicate( p, g->iNode, g->fSelfDual, vInt, nInt ) )
+        {
+            if ( g->fSelfDual )
+                Rdi_FlipInvSD( p, g->iNode, vInt, nInt, g->pLeaves, g->nLeaves );
+            else
+                Rdi_FlipInvSAD( p, vInt, nInt, g->pLeaves, g->nLeaves );
+            (*pnDropDup)++;
+            continue;
+        }
+        pRootMark[g->iNode] = 1;
+        if ( g->fSelfDual ) (*pnAppliedSD)++; else (*pnAppliedSAD)++;
+        nApplied++;
+    }
+    return nApplied;
 }
 
 ///                    AVAILABLE CUTS (SD / SAD)                     ///
@@ -865,7 +1292,7 @@ static void Rdi_CollectInvRelatedSlack( Rdi_Ntk_t * p, int * invSlack )
 ///                    TOP LEVEL                                     ///
 ////////////////////////////////////////////////////////////////////////
 
-void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset )
+void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset, int fGlobal )
 {
     int i, iIter;
     int nCountCriticalSAD = 0, nCountNonCriticalSAD = 0, nCountSAD = 0;
@@ -873,6 +1300,8 @@ void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset )
     int nTotalNodes = p->nAnds, nProcessed = 0;
     int nTotalFlips = 0;
     int nFallback = 0;
+    unsigned char * pRootMark = (unsigned char *)calloc( p->nObjs, 1 );
+    long long cAll0 = 0, cAllN = 0;
     Rdi_CutMan_t * pCutMan;
     int * vCone, * vSupp, * vConeF, * vConeSim, * vPh, * vInt;
     Rdi_Cut_t ** vASDCuts, ** vASADCuts;
@@ -941,10 +1370,14 @@ void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset )
             block[b] = mem + b;
     }
 
+    if ( fGlobal )
+        cAll0 = Rdi_NtkWeightedInv( p );
+
     for ( iIter = 0; iIter < nIters; iIter++ )
     {
         int nFlipsThisPass = 0;
         int iNode;
+        Rdi_GVec_t G = { NULL, 0, 0 };
         for ( iNode = p->nPis + 1; iNode < p->nObjs; iNode++ )
         {
             int nCone = 0, nSupp = 0, nConeFull, i_sup, i_check;
@@ -984,6 +1417,17 @@ void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset )
             Rdi_AvaCuts( p, iNode, pCutMan, vASDCuts, &nASD, vASADCuts, &nASAD,
                          vInt, vConeSim, vPh, block, nBlocks, iVerbose );
 
+            /* -G: record every certified cut, flip nothing here */
+            if ( fGlobal )
+            {
+                int ci;
+                for ( ci = 0; ci < nASAD; ci++ )
+                    Rdi_GPush( &G, iNode, 0, vASADCuts[ci] );
+                for ( ci = 0; ci < nASD; ci++ )
+                    Rdi_GPush( &G, iNode, 1, vASDCuts[ci] );
+                continue;
+            }
+
             nSADBefore = nCountSAD;
             nSDBefore  = nCountSD;
 
@@ -1016,12 +1460,53 @@ void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset )
                 nFlipsThisPass++;
             }
         }
+
+        /* -G: one optimization over all collected cuts, then one guarded
+           apply pass (re-certification + duplicate check may drop a flip
+           but never add or choose one) */
+        if ( fGlobal )
+        {
+            unsigned char * pSel = NULL;
+            long long cB = 0, cP = 0, cR = 0;
+            int nComp = 0, nMaxComp = 0, nGreedy = 0, nSel = 0, nApplied = 0;
+            int nDropRecert = 0, nDropDup = 0, nSDap = 0, nSADap = 0;
+            if ( G.n > 0 )
+            {
+                Rdi_GlobalOptimize( p, G.p, G.n, vInt, &pSel, &cB, &cP,
+                                    &nComp, &nMaxComp, &nGreedy, &nSel );
+                nApplied = Rdi_GlobalApply( p, G.p, G.n, pSel, vInt, vConeSim, vPh, block, nBlocks,
+                                            pRootMark, &nDropRecert, &nDropDup, &nSDap, &nSADap );
+                cR = Rdi_NtkWeightedInv( p );
+                nCountCriticalSD += nSDap;
+                nCountNonCriticalSAD += nSADap;
+                nCountSAD = nCountNonCriticalSAD;
+                nCountSD = nCountCriticalSD;
+                for ( i = 0; i < p->nObjs; i++ )
+                    if ( pRootMark[i] ) { nProcessed++; pRootMark[i] = 0; }
+                nFlipsThisPass = nApplied;
+                free( pSel );
+            }
+            if ( iVerbose )
+                printf( "[global] pass %d/%d: %d cut(s) collected, %d component(s) (max %d, %d greedy), %d selected, %d applied (%d recert-drop, %d dup-drop), cost %lld -> %lld (planned %lld)\n",
+                        iIter + 1, nIters, G.n, nComp, nMaxComp, nGreedy, nSel,
+                        nApplied, nDropRecert, nDropDup, cB, cR, cP );
+            free( G.p );
+            G.p = NULL; G.n = G.Cap = 0;
+        }
+
         nTotalFlips += nFlipsThisPass;
         if ( iVerbose )
             printf( "[rd_inv] pass %d/%d: %d flips this pass (%d cumulative)\n",
                     iIter + 1, nIters, nFlipsThisPass, nTotalFlips );
         if ( nFlipsThisPass == 0 )
             break;
+    }
+
+    if ( fGlobal )
+    {
+        cAllN = Rdi_NtkWeightedInv( p );
+        printf( "  [global] %d flip(s) applied over %d pass(es); network-wide weighted inv %lld -> %lld\n",
+                nTotalFlips, iIter, cAll0, cAllN );
     }
 
     if ( iVerbose )
@@ -1060,6 +1545,7 @@ void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset )
         printf( "  [optimal] %d node(s) used the greedy fallback (>20 cuts)\n", nFallback );
 
     free( vCone ); free( vSupp ); free( vConeF ); free( vInt ); free( vConeSim ); free( vPh );
+    free( pRootMark );
     free( vASDCuts ); free( vASADCuts );
     free( block[0] ); free( block );
 }

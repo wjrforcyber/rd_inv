@@ -145,8 +145,11 @@ void           Rdi_CutNodeSetTriv( Rdi_CutMan_t * p, int iNode );
 /* rdinv.c -- port of Abc_NtkRmInverter (legacy count policy; fOptimalSubset
    selects the optimal local subset policy, i.e. ABC's "rd_inv -O" without
    a library: 2^nCuts subset enumeration with the criticality-weighted
-   cost and the larger-subset tie-break always enabled) */
-void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset );
+   cost and the larger-subset tie-break always enabled; fGlobal selects
+   the global deferral policy: collect all SD/SAD cuts in one traversal,
+   pick the network-wide optimal subset once, apply it in one guarded
+   pass) */
+void Rdi_NtkRdInv( Rdi_Ntk_t * p, int iVerbose, int nIters, int fOptimalSubset, int fGlobal );
 
 /* check.c -- pattern simulation equivalence smoke test (returns mismatches) */
 long Rdi_NtkSimCheck( Rdi_Ntk_t * pA, Rdi_Ntk_t * pB, long nPatterns, unsigned seed );
