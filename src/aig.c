@@ -8,7 +8,9 @@
 
   Remark      [Ported from ABC: abcRefs.c (MFFC deref/ref/cone),
                 abcDfs.c (Abc_NtkDfsSup_rec), abcTiming.c (reverse
-                levels), abcUtil.c (Abc_NodeIsMuxControlType).]
+                levels).  (Abc_NodeIsMuxControlType is not ported on the
+                recons_tree_detection branch: the strict tree rule has no
+                use for it.)]
 
 ***********************************************************************/
 
@@ -174,33 +176,6 @@ int Rdi_NtkChoiceNum( Rdi_Ntk_t * p )
 int RdiNodeIsChoice( Rdi_Ntk_t * p, int i )
 {
     return p->Sibl[i] != -1 && p->nFan[i] > 0;
-}
-
-/**Function*********************************************************
-
-  Synopsis    [Port of Abc_NodeIsMuxControlType (abcUtil.c).]
-
-***********************************************************************/
-int RdiNodeIsMuxControlType( Rdi_Ntk_t * p, int i )
-{
-    int b0, b1, c0, c1;
-    if ( p->nFan[i] != 2 )
-        return 0;
-    b0 = p->FoBeg[i]; b1 = b0 + 1;
-    if ( Rdi_FanoutIsPo( p, p->FoNode[b0] ) || Rdi_FanoutIsPo( p, p->FoNode[b1] ) )
-        return 0; /* PO consumers have no fanout of their own */
-    c0 = p->FoNode[b0]; c1 = p->FoNode[b1];
-    /* if the fanouts have more than one fanout, we are not interested */
-    if ( p->nFan[c0] != 1 || p->nFan[c1] != 1 )
-        return 0;
-    /* if they have the same fanout, this is MUX or EXOR (or a redundant gate) */
-    if ( Rdi_FanoutIsPo( p, c0 ) || Rdi_FanoutIsPo( p, c1 ) )
-        return 0;
-    {
-        int f0 = p->FoNode[p->FoBeg[c0]];
-        int f1 = p->FoNode[p->FoBeg[c1]];
-        return ( !Rdi_FanoutIsPo( p, f0 ) && !Rdi_FanoutIsPo( p, f1 ) ) ? f0 == f1 : 0;
-    }
 }
 
 /**Function*********************************************************

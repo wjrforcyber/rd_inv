@@ -4,15 +4,20 @@
 
   SystemName  [rd_inv: standalone inverter redistribution.]
 
-  PackageName [K-feasible cut computation (faithful port of ABC opt/cut).]
+  PackageName [K-feasible cut computation (port of ABC opt/cut).]
 
-  Remark      [Ports exactly the code paths ABC's rd_inv exercises:
+  Remark      [Ports the code paths ABC's rd_inv exercises:
                 Cut_ManStart/Stop, Cut_NodeSetTriv, Cut_CutCreateTriv,
                 Cut_NodeComputeCuts/DoComputeCuts, Cut_CutProcessTwo,
                 Cut_CutFilterOne, Cut_CutCheckDominance, Cut_CutMergeTwo
                 and the layered cut list (cutList.h), with the rd_inv
                 configuration nVarsMax=5, nKeepMax=250, fFilter=1, fTree=1,
                 fDag=0 (trivial cut always present), combinational only.
+                One deliberate deviation (branch recons_tree_detection):
+                the tree rule is STRICT -- fTree truncation triggers on
+                fanout > 1 alone, without ABC's MUX/EXOR control-node
+                exemption, so cut interiors contain single-fanout nodes
+                only.
                 Truth-table computation (fTruth) is skipped: it never
                 influences which cuts are kept or their order.]
 
@@ -480,23 +485,29 @@ static Rdi_Cut_t * Rdi_NodeComputeCuts( Rdi_CutMan_t * p, int Node, int Node0, i
 
   Synopsis    [Adapter: Abc_NodeGetCutsRecursive / Abc_NodeGetCuts.]
 
-  Remark      [fDag = 0 and fTree = 1, as called by rd_inv:
-                fDagNode = fanouts > 1 && !MUX-control-type;
-                fTriv = fDagNode || !fDag = always 1.]
+  Remark      [fDag = 0 and fTree = 1, as called by rd_inv, but with the
+                STRICT tree rule (branch recons_tree_detection): every node
+                with more than one fanout is a DAG node and may appear in a
+                cut only as a LEAF.  ABC's fTree=1 additionally exempts
+                MUX/EXOR control nodes (fanout 2 whose two consumers have
+                fanout 1 and reconverge), which lets cuts descend through
+                them -- the one way an interior node could have a fanout
+                outside the cut.  With the strict rule every cut interior
+                consists of single-fanout nodes and is therefore closed by
+                construction: an interior node's only consumer lies on the
+                DFS path toward the root.  fTriv = fDagNode || !fDag = 1.]
 
 ***********************************************************************/
 static Rdi_Cut_t * Rdi_NodeGetCuts( Rdi_CutMan_t * p, Rdi_Ntk_t * pNtk, int iNode )
 {
-    int fDagNode, fTriv, TreeCode = 0;
+    int fTriv, TreeCode = 0;
     assert( iNode > pNtk->nPis );
 
-    fDagNode = ( pNtk->nFan[iNode] > 1 && !RdiNodeIsMuxControlType( pNtk, iNode ) );
-    (void)fDagNode; /* only feeds the manager's DAG-node counter in ABC */
     fTriv = 1; /* !fDag */
     {
         int f0 = pNtk->Fan0[iNode], f1 = pNtk->Fan1[iNode];
-        TreeCode  = ( pNtk->nFan[f0] > 1 && !RdiNodeIsMuxControlType( pNtk, f0 ) );
-        TreeCode |= ( pNtk->nFan[f1] > 1 && !RdiNodeIsMuxControlType( pNtk, f1 ) ) << 1;
+        TreeCode  = ( pNtk->nFan[f0] > 1 );
+        TreeCode |= ( pNtk->nFan[f1] > 1 ) << 1;
     }
     return Rdi_NodeComputeCuts( p, iNode, pNtk->Fan0[iNode], pNtk->Fan1[iNode],
         pNtk->C0[iNode], pNtk->C1[iNode], fTriv, TreeCode );

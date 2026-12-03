@@ -240,11 +240,14 @@ static void Rdi_CountInvRatioSD( Rdi_Ntk_t * p, int iNode, const int * vCone, in
 /* Toggle the cut's boundary edges into nodes of the cut's INTERIOR (vInt,
    the DFS cone from the root stopping at the cut's leaves) -- NOT into
    nodes of the whole MFFC cone.  The SAD/SD certificate covers exactly
-   this scope, PROVIDED the interior is closed (Rdi_CutIsFlippable): every
-   interior node other than the root has all of its fanouts inside the
-   interior, so a flipped value can only travel up to the root, where the
-   SAD/SD property absorbs it (SD: the root complements and its fanout
-   edges are toggled in compensation). */
+   this scope, PROVIDED the interior is closed: every interior node other
+   than the root has all of its fanouts inside the interior, so a flipped
+   value can only travel up to the root, where the SAD/SD property absorbs
+   it (SD: the root complements and its fanout edges are toggled in
+   compensation).  Under the STRICT tree rule (branch recons_tree_detection)
+   every interior node has exactly one fanout, whose consumer lies on the
+   DFS path toward the root, so closure holds by construction;
+   Rdi_CutIsFlippable is kept as a defensive check of it. */
 static void Rdi_FlipInvSAD( Rdi_Ntk_t * p, const int * vInt, int nInt,
                             const int * vSup, int nSup )
 {
@@ -301,12 +304,15 @@ static int Rdi_CutRecert( Rdi_Ntk_t * p, int iNode, const Rdi_Cut_t * pCut, int 
    interior.
 
    ABC's cut engine lets cuts run through MUX/EXOR control nodes (a node
-   with two fanouts that reconverge at one node), so an interior node can
-   have a fanout OUTSIDE the interior -- a leaf of the same cut, or a node
-   of the sibling branch.  Flipping would then change a function that
-   nothing compensates for: either a leaf's value (voiding the SAD/SD
-   certificate, which treats leaves as fixed inputs) or a node the cut
-   does not even contain.
+   with two fanouts that reconverge at one node), so with ABC's tree rule
+   an interior node could have a fanout OUTSIDE the interior -- a leaf of
+   the same cut, or a node of the sibling branch -- and flipping would
+   change a function that nothing compensates for.  The STRICT tree rule
+   of branch recons_tree_detection (fanout > 1 alone truncates, no
+   exemption) makes this impossible by construction: every interior node
+   has exactly one fanout, on the DFS path toward the root.  This check
+   is kept as a defensive verification of that invariant; it must never
+   reject.
 
    A closed interior is also contained in the root's MFFC cone, which
    keeps the trial flips of the -O subset search inside the saved state

@@ -93,7 +93,6 @@ int          Rdi_NtkComputeLevels( Rdi_Ntk_t * p );       /* returns LevelMax (n
 void         Rdi_NtkStartReverseLevels( Rdi_Ntk_t * p );  /* fills ReqLevel */
 int          Rdi_NtkChoiceNum( Rdi_Ntk_t * p );
 int          RdiNodeIsChoice( Rdi_Ntk_t * p, int i );     /* pData != NULL && nFan > 0 */
-int          RdiNodeIsMuxControlType( Rdi_Ntk_t * p, int i );
 void         Rdi_NtkBuildGroups( Rdi_Ntk_t * p );         /* group ANDs by fanin-var pair */
 int          Rdi_GroupHasTwin( Rdi_Ntk_t * p, int x );    /* flip created a duplicate of x? */
 /* fanout-edge iteration */
